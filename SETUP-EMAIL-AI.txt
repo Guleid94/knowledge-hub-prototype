@@ -1,0 +1,46 @@
+KNOWLEDGE HUB - EMAIL + AI SETUP (free options)
+
+1) RUN THE PLATFORM (local, working now)
+- Open a terminal in this folder:
+  python server.py --port 4173
+- Open: http://localhost:4173/index.html
+- The server also provides the email queue API (/api/email-queue).
+
+2) REAL EMAIL (recommended free option: Gmail + App Password)
+This lets a real Gmail inbox feed the Knowledge Hub Email Queue.
+
+Steps:
+- Create/use a Gmail address for intake (example: yourname.kh.intake@gmail.com).
+- Google Account -> Security -> turn ON 2-Step Verification.
+- Google Account -> Security -> App passwords -> create one for "Mail".
+- Copy gmail-connector-config.example.json to gmail-connector-config.json.
+- Fill:
+  gmail_user = your Gmail address
+  gmail_app_password = the 16-char app password
+- Keep Knowledge Hub server running (step 1).
+- Run connector:
+  python gmail_connector.py
+- New emails arriving in that Gmail inbox will appear in Manager -> Email queue.
+
+How to use:
+- Send/forward emails to that Gmail address (or CC it). The connector pulls them into the queue.
+- The system triages them (KH ref / keywords / related cards) and creates a draft only when Manager confirms.
+
+Notes:
+- This is local and free (uses your Gmail account).
+- For a public/company mailbox later: use Microsoft 365/Google Workspace + webhook/backend (Cloudflare Email Routing also works if you own a domain).
+
+3) AI (best practical setup for this use case)
+Default (already working, free, no download, works on phone/browser):
+- Built-in deterministic agentic triage: matches KH refs, keywords, and related cards; suggests update/create; never auto-publishes.
+
+Optional Hugging Face (free token, no local model download):
+- Create a free Hugging Face account and token.
+- In Email queue -> AI assist, choose "Hugging Face Inference API", paste token, save.
+- Good small/cheap models to try: HuggingFaceH4/zephyr-7b-beta (general) or a small instruction model you prefer.
+- This is best when you want better summaries/suggestions.
+
+About "download Hugging Face model into the website":
+- Possible only for small browser models and limited tasks; quality/size is a tradeoff and phone support is limited.
+- For reliable phone/browser use, HF Inference API (or another API) is the practical option.
+- The platform already uses AI only where needed (email triage / search assist), not for every click.

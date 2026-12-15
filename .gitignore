@@ -1,0 +1,10 @@
+﻿echo __pycache__/
+echo .DS_Store
+echo gmail-connector-config.json
+echo gmail-connector-state.json
+echo email-queue.json
+echo ai-settings.json
+screenshots/
+serve.bat
+public-link.log
+

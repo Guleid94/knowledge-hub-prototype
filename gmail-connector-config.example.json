@@ -1,0 +1,9 @@
+{
+  "gmail_user": "your-intake-address@gmail.com",
+  "gmail_app_password": "PUT_16_CHAR_APP_PASSWORD_HERE",
+  "mailbox": "INBOX",
+  "search_query": "UNSEEN",
+  "queue_api_url": "http://localhost:4173/api/email-queue",
+  "poll_seconds": 30,
+  "mark_seen": true
+}
