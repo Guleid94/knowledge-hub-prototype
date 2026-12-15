@@ -5426,29 +5426,44 @@ function analyzeDocTextForCards(text, filename){
   const t = (text || "").trim();
   const lower = t.toLowerCase();
   const lines = t.split(/\n+/).map(l=>l.trim()).filter(Boolean);
-  const hasSteps = /\b(step\s*\d|first|then|next|finally|procedure|process flow)\b/i.test(lower);
-  const hasTableHints = (t.includes("|") && t.split("|").length > 6) || /\b(table|column|row|checklist)\b/i.test(lower) || lines.filter(l=>/^[-*]\s+/.test(l)).length >= 3;
+  const hasSteps = /\b(step\s*\d|first|then|next|finally|procedure|process flow|how to|instructions?)\b/i.test(lower);
+  const hasTableHints = (t.includes("|") && t.split("|").length > 6) || /\b(table|column|row|checklist|list of)\b/i.test(lower) || lines.filter(l=>/^[-*]\d*\.?\s+/.test(l)).length >= 3;
   const suggestedFormat = hasSteps ? "Process Flow (steps/procedure detected)" : (hasTableHints ? "Table / checklist (list-like content detected)" : "Summary + key points");
   let similar = [];
   try {
     if (typeof KnowledgeSearch !== "undefined" && KnowledgeSearch.rank) {
-      similar = KnowledgeSearch.rank(cards, (t.slice(0,1200) || filename || ""), {limit:5}).slice(0,3);
+      similar = KnowledgeSearch.rank(cards, (t.slice(0,1500) || filename || ""), {limit:6}).slice(0,4);
     }
   } catch(e) {}
   const top = similar[0];
+  // suggest title: first meaningful line or filename
+  let suggestedTitle = "";
+  for (const ln of lines.slice(0,8)) {
+    if (ln.length >= 8 && ln.length <= 120 && !/^https?:/i.test(ln)) { suggestedTitle = ln.replace(/^[#\-*>\d.)\s]+/, "").trim(); break; }
+  }
+  if (!suggestedTitle && filename) suggestedTitle = filename.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+  // keywords from frequent words
+  const stop = new Set(["this","that","with","from","have","will","your","please","the","and","for","are","not","but","was","has","can","all","any","into","over","such","than","them","then","these","those","been","being","have","had","does","did","doing","will","would","could","should","may","might","must","shall"]);
+  const words = lower.replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(w=>w.length>=4 && !stop.has(w));
+  const freq = {};
+  words.forEach(w=>{ freq[w]=(freq[w]||0)+1; });
+  const suggestedKeywords = Object.entries(freq).sort((a,b)=>b[1]-a[1]).slice(0,8).map(x=>x[0]);
+  let suggestedPathHint = "";
+  if (top && top.path) suggestedPathHint = top.path;
   const plan = [];
   if (top && top.score >= 8) {
-    plan.push("Likely UPDATE to existing card: " + (top.ref||"") + " - \"" + (top.title||"") + "\". Review the card and decide if you should MODIFY/REPLACE/ADD sections (e.g. update table or add steps).");
+    plan.push("Likely UPDATE to existing card: " + (top.ref||"") + " - \"" + (top.title||"") + "\". You may need to MODIFY/REPLACE/ADD a table or steps.");
   } else if (top && top.score >= 4) {
-    plan.push("Possibly related to: " + (top.ref||"") + " - \"" + (top.title||"") + "\" (score " + top.score + "). Check if this is an update or a new card.");
+    plan.push("Possibly related: " + (top.ref||"") + " - \"" + (top.title||"") + "\" (score " + top.score + "). Decide: update this card or create a new one.");
   } else {
-    plan.push("No strong match found. This looks like a NEW card.");
+    plan.push("No strong match found. Looks like a NEW card.");
   }
-  plan.push("Recommended structure: " + suggestedFormat + ".");
-  if (hasSteps) plan.push("Tip: add a Process Flow section with clear steps (and decision points if any).");
-  if (hasTableHints) plan.push("Tip: add a Table section for structured/list items.");
-  plan.push("Next: set a clear title, pick the right hierarchy/topic, then add summary and the recommended sections.");
-  return { suggestedFormat, similar: similar.map(s=>({ref:s.ref, title:s.title, score:s.score})), plan, hasSteps, hasTableHints };
+  plan.push("Recommended format: " + suggestedFormat + ".");
+  if (suggestedPathHint) plan.push("Suggested location (from similar card): " + suggestedPathHint + ".");
+  if (hasSteps) plan.push("Tip: use a Process Flow with clear steps.");
+  if (hasTableHints) plan.push("Tip: use a Table/checklist for structured items.");
+  plan.push("Click 'Apply AI suggestions' below to fill title, keywords, and try to set location.");
+  return { suggestedFormat, similar: similar.map(s=>({ref:s.ref, title:s.title, score:s.score, path:s.path||""})), plan, hasSteps, hasTableHints, suggestedTitle, suggestedKeywords, suggestedPathHint };
 }
 
 // ---- Local browser AI (Transformers.js) ----
@@ -6234,7 +6249,7 @@ function renderSetupStep(host) {
           <div class="wf-section-rule"><span>2</span>Card title & keywords</div>
           <h2 class="wf-setup-h">Card ${cardNo} of ${totalCards}${isUpdate ? " (update)" : ""}</h2>
           <div class="wf-primary-file">${primaryEvidence ? `<span class="file-icon">${escapeHtml(primaryEvidence.extension.toUpperCase())}</span><span>Primary evidence (seeds title): <strong>${escapeHtml(primaryEvidence.name)}</strong></span>` : `<span class="wf-hint">No source evidence attached</span>`}</div>
-          ${pc.aiAnalysis ? `<div class="wf-match-box" style="margin:10px 0;border-left:4px solid #2f7d57"><strong>AI analysis (from uploaded text)</strong><small><strong>Suggested format:</strong> ${escapeHtml(pc.aiAnalysis.suggestedFormat||"")}</small>${(pc.aiAnalysis.similar||[]).slice(0,3).map(s=>`<small>Similar card: ${escapeHtml(s.ref||"")} — ${escapeHtml(s.title||"")} (score ${s.score})</small>`).join("")}${(pc.aiAnalysis.plan||[]).map(p=>`<small>• ${escapeHtml(p)}</small>`).join("")}</div>` : `<div class="wf-hint" style="margin:8px 0">${escapeHtml(pc.aiNote || "Tip: upload .txt/.md/.csv or text-based PDF for AI analysis. For Word/Excel/PowerPoint, upload a text summary for now.")}</div>`}
+          ${pc.aiAnalysis ? `<div class="wf-match-box" style="margin:10px 0;border-left:4px solid #2f7d57"><strong>AI analysis (from uploaded text)</strong><small><strong>Suggested format:</strong> ${escapeHtml(pc.aiAnalysis.suggestedFormat||"")}</small>${pc.aiAnalysis.suggestedTitle ? `<small><strong>Suggested title:</strong> ${escapeHtml(pc.aiAnalysis.suggestedTitle)}</small>` : ""}${(pc.aiAnalysis.suggestedKeywords||[]).length ? `<small><strong>Suggested keywords:</strong> ${escapeHtml((pc.aiAnalysis.suggestedKeywords||[]).join(", "))}</small>` : ""}${pc.aiAnalysis.suggestedPathHint ? `<small><strong>Suggested location:</strong> ${escapeHtml(pc.aiAnalysis.suggestedPathHint)}</small>` : ""}${(pc.aiAnalysis.similar||[]).slice(0,2).map(s=>`<small>Similar: ${escapeHtml(s.ref||"")} — ${escapeHtml(s.title||"")}</small>`).join("")}${(pc.aiAnalysis.plan||[]).map(p=>`<small>• ${escapeHtml(p)}</small>`).join("")}<div class="action-row" style="margin-top:8px;flex-wrap:wrap"><button class="button button-primary" type="button" id="wfApplyAiSuggestionsBtn">Apply AI suggestions (title + keywords)</button></div></div>` : `<div class="wf-hint" style="margin:8px 0">${escapeHtml(pc.aiNote || "Tip: upload .txt/.md/.csv or text-based PDF for AI analysis. For Word/Excel/PowerPoint, upload a text summary for now.")}</div>`}
           <div class="action-row" style="margin:6px 0;flex-wrap:wrap"><button class="button" type="button" id="wfRunLocalAiBtn" title="Download small AI model in browser (once)">Run deeper AI analysis (browser)</button></div>
 
           <h2 class="wf-setup-h">Card title</h2>
@@ -6401,7 +6416,26 @@ function bindSetupStep(host, pc, isUpdate) {
   }
 
   // Setup progression is handled entirely by the bottom footer.
-  // Local AI deep analysis in Agent setup
+  const wfApplyBtn = host.querySelector("#wfApplyAiSuggestionsBtn");
+  if (wfApplyBtn) wfApplyBtn.addEventListener("click", () => {
+    const an = pc.aiAnalysis;
+    if (!an) { showToast("No AI suggestions to apply."); return; }
+    if (an.suggestedTitle && (!pc.title || !pc.title.trim())) {
+      pc.title = an.suggestedTitle;
+      const ti = host.querySelector("#wfSetupTitle"); if (ti) ti.value = an.suggestedTitle;
+    }
+    if (Array.isArray(an.suggestedKeywords)) {
+      pc.matchingTerms = pc.matchingTerms || [];
+      an.suggestedKeywords.forEach(k => { if (k && !pc.matchingTerms.includes(k)) pc.matchingTerms.push(k); });
+    }
+    pc.setupStatus = (pc.title && pc.title.trim()) ? (pc.hierarchyPath && pc.hierarchyPath.length ? "ready" : "needs-hierarchy") : "needs-title";
+    wfMarkUnsaved();
+    renderTermBlock(host, pc);
+    showToast("Applied AI suggestions (title + keywords). Set location in the hierarchy if needed.");
+    renderSetupStep(host);
+  });
+
+    // Local AI deep analysis in Agent setup
   const wfAiBtn = host.querySelector("#wfRunLocalAiBtn");
   if (wfAiBtn) wfAiBtn.addEventListener("click", async () => {
     try {
