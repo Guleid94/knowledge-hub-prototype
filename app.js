@@ -5367,6 +5367,50 @@ function analyzeDocTextForCards(text, filename){
   return { suggestedFormat, similar: similar.map(s=>({ref:s.ref, title:s.title, score:s.score})), plan, hasSteps, hasTableHints };
 }
 
+// ---- Local browser AI (Transformers.js) ----
+let _localAiClassifier = null;
+let _localAiLoading = false;
+async function ensureLocalAiModel(onProgress){
+  if (_localAiClassifier) return _localAiClassifier;
+  if (_localAiLoading) throw new Error("Model is already loading. Please wait.");
+  _localAiLoading = true;
+  try {
+    if (onProgress) onProgress("Loading AI library...");
+    const mod = await import("https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2");
+    const { pipeline, env } = mod;
+    env.allowLocalModels = false;
+    if (onProgress) onProgress("Downloading small AI model (first time only, may take a minute)...");
+    _localAiClassifier = await pipeline("zero-shot-classification", "Xenova/distilbert-base-uncased-mnli");
+    if (onProgress) onProgress("AI model ready.");
+    return _localAiClassifier;
+  } finally {
+    _localAiLoading = false;
+  }
+}
+
+async function analyzeDocTextWithLocalAi(text, filename){
+  const base = analyzeDocTextForCards(text, filename); // heuristic + similarity
+  try {
+    const clf = await ensureLocalAiModel((msg)=>showToast(msg));
+    const snippet = (text||"").slice(0, 1500);
+    const labels = ["step by step process or procedure", "table, checklist, or structured list", "general policy or summary information"];
+    const out = await clf(snippet || filename || "document", labels);
+    const topLabel = out && out.labels && out.labels[0] ? out.labels[0] : "";
+    let aiSuggest = base.suggestedFormat;
+    if (topLabel.includes("process") || topLabel.includes("procedure")) aiSuggest = "Process Flow (AI suggests procedure/steps)";
+    else if (topLabel.includes("table") || topLabel.includes("list")) aiSuggest = "Table / checklist (AI suggests structured format)";
+    else aiSuggest = "Summary + key points (AI suggests general/info format)";
+    base.aiLocal = { topLabel, scores: (out.scores||[]).slice(0,3), suggestion: aiSuggest };
+    base.suggestedFormat = aiSuggest + " (confirmed by local AI model)";
+    base.plan = ["[Local AI model used] " + aiSuggest].concat(base.plan || []);
+  } catch (e) {
+    base.aiLocalError = String(e && e.message ? e.message : e);
+    base.plan = base.plan || [];
+    base.plan.unshift("Local AI model not available: " + base.aiLocalError + ". Using basic analysis.");
+  }
+  return base;
+}
+
 // Reassign a file to a specific target card id; move to "no card" for grouping into
 // a new/free card. Returns the target card the file now belongs to (or null).
 function wfMoveEvidenceFile(fileId, targetCardId) {
@@ -8637,7 +8681,7 @@ function renderManagerDraftEditor() {
         ${conflictsHtml}
         ${(() => { try { const batch = (typeof wfState!=="undefined" && wfState && wfState.draft && wfState.draft.id===draft.id) ? wfState.draft : null; if (!batch || !batch.proposedCards) return ""; const analyses = batch.proposedCards.map((pc,i)=>pc.aiAnalysis?({i,pc,an:pc.aiAnalysis}):null).filter(Boolean); if (!analyses.length) return ""; return analyses.map(a=>`<div class="wf-match-box"><strong>AI analysis (file-based)</strong><small><strong>Card ${a.i+1}</strong>: ${escapeHtml(a.an.suggestedFormat||"")}</small>${(a.an.similar||[]).slice(0,2).map(s=>`<small>Similar: ${escapeHtml(s.ref||"")} — ${escapeHtml(s.title||"")} (score ${s.score})</small>`).join("")}${(a.an.plan||[]).map(p=>`<small>• ${escapeHtml(p)}</small>`).join("")}</div>`).join(""); } catch(e){ return ""; } })()}
         ${atLeastOneSource(draft) ? `<h2>Source proposals</h2>${renderSourceProposals(draft)}` : ""}
-        <div class="action-row"><button class="button" type="button" data-wf-editor-save-draft>Save draft</button></div>
+        <div class="action-row" style="flex-wrap:wrap;gap:8px"><button class="button" type="button" id="runLocalAiAnalysisBtn" title="Download a small AI model in your browser (once) then analyze uploaded text files">Run Local AI analysis (browser)</button><button class="button" type="button" data-wf-editor-save-draft>Save draft</button></div>
       </div>
       <aside class="surface review-panel">
         <span class="eyebrow">Live agent preview</span>
@@ -8649,6 +8693,35 @@ function renderManagerDraftEditor() {
   bindWfHeader(host);
   $$("[data-wf-editor-back]", host).forEach((b) => b.addEventListener("click", () => { wfManagerState.openRequestId = null; activateView("requests"); renderManagerRequests(); }));
   $$("[data-wf-editor-save-draft]", host).forEach((b) => b.addEventListener("click", () => { draft.updatedAt = wfNow(); ManagerDraftRepository.update(draft); showToast(`Manager Draft ${draft.id} saved`); }));
+  const aiBtn = host.querySelector("#runLocalAiAnalysisBtn");
+  if (aiBtn) aiBtn.addEventListener("click", async () => {
+    try {
+      aiBtn.disabled = true; aiBtn.textContent = "Loading AI model...";
+      const batch = (typeof wfState!=="undefined" && wfState && wfState.draft) ? wfState.draft : null;
+      if (!batch || !batch.proposedCards || !batch.proposedCards.length) { showToast("No draft/cards to analyze."); aiBtn.disabled=false; aiBtn.textContent="Run Local AI analysis (browser)"; return; }
+      let count = 0;
+      for (const pc of batch.proposedCards) {
+        // find text content from evidence files
+        const evIds = pc.evidenceFileIds || [];
+        for (const fid of evIds) {
+          const ef = (batch.evidenceFiles||[]).find(f=>f.id===fid);
+          if (ef && ef.textContent && ef.textContent.trim()) {
+            const analysis = await analyzeDocTextWithLocalAi(ef.textContent, ef.name);
+            pc.aiAnalysis = analysis;
+            count++;
+            break; // one analysis per card is enough
+          }
+        }
+      }
+      if (count === 0) showToast("No text content found in uploaded files. Add .txt/.md/.csv files to analyze.");
+      else showToast("Local AI analysis done for " + count + " card(s).");
+      renderManagerDraftEditor();
+    } catch(e) {
+      console.error(e);
+      showToast("Local AI failed: " + (e && e.message ? e.message : e));
+      aiBtn.disabled = false; aiBtn.textContent = "Run Local AI analysis (browser)";
+    }
+  });
 }
 
 function atLeastOneSource(draft) {
