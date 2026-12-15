@@ -9031,6 +9031,31 @@ function createDraftFromEmail(emailId){
   showToast("Draft " + managerDraft.id + " created from " + item.id + ".");
   try { openManagerDraftEditor(managerDraft.id); } catch(e) { activateView("drafts"); }
 }
+
+async function analyzeDocumentText(text, filename){
+  const query = (text||"").slice(0,2000);
+  const ranked = (typeof KnowledgeSearch !== "undefined" && KnowledgeSearch.rank) ? KnowledgeSearch.rank(cards, query, {limit:5}) : [];
+  const lines = (text||"").split(/\n+/).map(s=>s.trim()).filter(Boolean).slice(0,30);
+  const suggestedTitle = lines[0] ? lines[0].slice(0,120) : (filename||"Uploaded document");
+  const kws = Array.from(new Set(query.toLowerCase().split(/[^a-z0-9]+/).filter(w=>w.length>3 && !["this","that","with","from","have","your","will","please"].includes(w)))).slice(0,10);
+  const result = {
+    filename: filename||"document",
+    suggestedTitle,
+    suggestedKeywords: kws,
+    similarCards: ranked.slice(0,3).map(r=>({ref:r.card?.ref, title:r.card?.title, score:r.score})),
+    preview: query.slice(0,600),
+    aiSuggestion: null
+  };
+  const ai = loadAiSettings ? loadAiSettings() : {provider:"deterministic"};
+  if (ai.provider === "huggingface" && ai.hfToken && ai.hfModel){
+    try {
+      const prompt = `Analyze this document text and return JSON with keys: suggestedTitle, suggestedKeywords (array), isProcess (boolean), suggestedSteps (array of short strings), notes (string). Text: ${query.slice(0,1200)}`;
+      const res = await fetch("https://api-inference.huggingface.co/models/" + encodeURIComponent(ai.hfModel), {method:"POST", headers:{"Content-Type":"application/json","Authorization":"Bearer "+ai.hfToken}, body: JSON.stringify({inputs:prompt, parameters:{max_new_tokens:250,temperature:0.2,return_full_text:false}})});
+      if (res.ok){ const d = await res.json(); result.aiRaw = Array.isArray(d)?(d[0]?.generated_text||""):(d.generated_text||JSON.stringify(d)); }
+    } catch(e){ result.aiError = String(e); }
+  }
+  return result;
+}
 async function renderEmailQueue(){
   await syncEmailQueueFromServer();
   await syncAiSettingsFromServer();
@@ -9069,12 +9094,42 @@ async function renderEmailQueue(){
       '<label>HF token<input id="aiHfToken" type="password" value="' + escapeHtml(ai.hfToken || "") + '" placeholder="hf_..."></label>' +
     '</div>' +
     '<div class="action-row" style="justify-content:flex-start;margin-top:8px;flex-wrap:wrap"><button class="button" type="button" id="saveAiSettingsBtn">Save AI settings</button><button class="button" type="button" id="downloadLocalAiBtn">Download local AI model (browser)</button></div><small>Local model option uses Hugging Face Transformers.js in-browser (downloads once, then cached by browser). Best for small triage/classification; not full autonomous management.</small></div>' +
+    '<div class="wf-match-box" style="margin:0 0 14px"><strong>Analyze document (AI-assisted)</strong><small>Upload a text/Markdown/CSV file. The system checks for similar existing cards (by keywords/content), suggests title/keywords, and can use HF API if configured. For PDFs, paste text below for now.</small>' +
+    '<div style="display:grid;gap:8px;margin-top:10px">' +
+      '<label>Upload file (.txt,.md,.csv)<input id="analyzeDocFile" type="file" accept=".txt,.md,.csv,.json,text/*"></label>' +
+      '<label>Or paste text<textarea id="analyzeDocText" rows="4" placeholder="Paste document text here..."></textarea></label>' +
+      '<div class="action-row" style="justify-content:flex-start;flex-wrap:wrap"><button class="button button-primary" type="button" id="analyzeDocBtn">Analyze document</button></div>' +
+      '<div id="analyzeDocResult" class="wf-hint"></div>' +
+    '</div></div>' +
     '<div class="wf-match-box" style="margin:0 0 14px"><strong>Queue (' + list.length + ')</strong><small>Multiple emails are supported. Each is triaged, linked to related cards/keywords, and waits for Manager confirmation.</small></div>' + (rows || '<p class="empty-state">No emails in queue yet.</p>') +
     '<div class="wf-match-box" style="margin-top:14px"><strong>How to connect real email (production)</strong><small>1) Use a real domain/mailbox (Microsoft 365/Google Workspace) or Cloudflare Email Routing. 2) Forward/CC to an inbox webhook endpoint. 3) Backend receives message (Graph/IMAP/webhook), stores it, runs triage, and shows it in this queue. 4) Manager confirms draft/publish. This prototype already uses the same queue/triage/draft flow.</small></div>';
   $("#copyInboxAddress")?.addEventListener("click", async () => { try { await navigator.clipboard.writeText(emailInboxAddress()); showToast("Inbox address copied."); } catch { showToast(emailInboxAddress()); } });
   $("#receiveEmailBtn")?.addEventListener("click", () => { const item = receiveEmailIntoQueue({ from: $("#emailFrom")?.value || "", to: $("#emailTo")?.value || emailInboxAddress(), cc: $("#emailCc")?.value || "", subject: $("#emailSubject")?.value || "", body: $("#emailBody")?.value || "", source: "Simulated email" }); if (item) { showToast(item.id + " received and triaged."); renderEmailQueue(); } });
   $("#seedEmailBtn")?.addEventListener("click", () => { const sample = receiveEmailIntoQueue({ from: "ops.agent@company.example", to: emailInboxAddress(), cc: emailInboxAddress(), subject: "Cigna refund follow-up steps changed", body: "Hi team, please update the Cigna UAE reimbursement process. The follow-up should happen after 10 business days instead of 5. Related to KH-0184. Please review the refund checklist.", source: "Sample email" }); if (sample) { showToast("Sample email added."); renderEmailQueue(); } });
   $("#saveAiSettingsBtn")?.addEventListener("click", () => { saveAiSettings({ provider: $("#aiProvider")?.value || "deterministic", hfModel: $("#aiHfModel")?.value || "", hfToken: $("#aiHfToken")?.value || "" }); showToast("AI settings saved."); });
+  $("#analyzeDocBtn")?.addEventListener("click", async () => {
+    const fileInput = $("#analyzeDocFile");
+    const textArea = $("#analyzeDocText");
+    let text = (textArea && textArea.value) ? textArea.value : "";
+    const file = fileInput && fileInput.files && fileInput.files[0];
+    if (file && !text) {
+      try { text = await file.text(); } catch(e) { showToast("Could not read file."); return; }
+    }
+    if (!text || !text.trim()) { showToast("Please upload a text file or paste content."); return; }
+    const resEl = $("#analyzeDocResult");
+    if (resEl) resEl.innerHTML = "Analyzing...";
+    try {
+      const result = await analyzeDocumentText(text, file ? file.name : "pasted text");
+      const sims = (result.similarCards||[]).map(c => c.ref + " (" + (c.title||"") + ")").join(", ") || "None found";
+      let html = "<strong>Suggested title:</strong> " + escapeHtml(result.suggestedTitle) + "<br><strong>Suggested keywords:</strong> " + escapeHtml((result.suggestedKeywords||[]).join(", ")) + "<br><strong>Similar cards:</strong> " + escapeHtml(sims);
+      if (result.aiRaw) html += "<br><strong>AI notes:</strong> " + escapeHtml(String(result.aiRaw).slice(0,400));
+      if (result.aiError) html += "<br><em>AI error: " + escapeHtml(result.aiError) + "</em>";
+      html += "<br><br><em>Next steps: if a similar card is a good match, consider updating it. If not, create a new card with the suggested title/keywords. For process docs, add steps/table in the draft editor.</em>";
+      if (resEl) resEl.innerHTML = html;
+    } catch(e) {
+      if (resEl) resEl.innerHTML = "Error: " + escapeHtml(String(e));
+    }
+  });
   host.querySelectorAll("[data-email-draft]").forEach(btn => btn.addEventListener("click", () => createDraftFromEmail(btn.dataset.emailDraft)));
   host.querySelectorAll("[data-email-triage]").forEach(btn => btn.addEventListener("click", () => { const list = loadEmailQueue(); const item = list.find(e=>e.id===btn.dataset.emailTriage); if (!item) return; item.triage = triageEmailItem(item); item.status = item.triage.needsConfirmation.length ? "Needs confirmation" : "Triaged"; saveEmailQueue(list); renderEmailQueue(); showToast(item.id + " triaged."); }));
   host.querySelectorAll("[data-email-reject]").forEach(btn => btn.addEventListener("click", () => { const list = loadEmailQueue(); const item = list.find(e=>e.id===btn.dataset.emailReject); if (!item) return; item.status = "Rejected"; item.managerDecisionAt = wfNow(); item.managerDecisionBy = (typeof CURRENT_MANAGER!=="undefined"&&CURRENT_MANAGER)?CURRENT_MANAGER:"Manager"; saveEmailQueue(list); renderEmailQueue(); showToast(item.id + " marked as no action."); }));
