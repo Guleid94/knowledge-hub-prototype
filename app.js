@@ -6205,6 +6205,8 @@ function renderSetupStep(host) {
           <div class="wf-section-rule"><span>2</span>Card title & keywords</div>
           <h2 class="wf-setup-h">Card ${cardNo} of ${totalCards}${isUpdate ? " (update)" : ""}</h2>
           <div class="wf-primary-file">${primaryEvidence ? `<span class="file-icon">${escapeHtml(primaryEvidence.extension.toUpperCase())}</span><span>Primary evidence (seeds title): <strong>${escapeHtml(primaryEvidence.name)}</strong></span>` : `<span class="wf-hint">No source evidence attached</span>`}</div>
+          ${pc.aiAnalysis ? `<div class="wf-match-box" style="margin:10px 0;border-left:4px solid #2f7d57"><strong>AI analysis (from uploaded text)</strong><small><strong>Suggested format:</strong> ${escapeHtml(pc.aiAnalysis.suggestedFormat||"")}</small>${(pc.aiAnalysis.similar||[]).slice(0,3).map(s=>`<small>Similar card: ${escapeHtml(s.ref||"")} — ${escapeHtml(s.title||"")} (score ${s.score})</small>`).join("")}${(pc.aiAnalysis.plan||[]).map(p=>`<small>• ${escapeHtml(p)}</small>`).join("")}</div>` : (primaryEvidence && (primaryEvidence.extension==='txt'||primaryEvidence.extension==='md'||primaryEvidence.extension==='csv'||primaryEvidence.extension==='json') ? `<div class="wf-hint" style="margin:8px 0">Analyzing file... if no result, the file may be empty or unreadable.</div>` : `<div class="wf-hint" style="margin:8px 0">Tip: upload a .txt/.md/.csv file to get AI suggestions (similar cards, update vs new, recommended format).</div>`) }
+          <div class="action-row" style="margin:6px 0;flex-wrap:wrap"><button class="button" type="button" id="wfRunLocalAiBtn" title="Download small AI model in browser (once)">Run deeper AI analysis (browser)</button></div>
 
           <h2 class="wf-setup-h">Card title</h2>
           <label>Card title<input id="wfSetupTitle" value="${escapeHtml(pc.title || (target ? target.title : ""))}" placeholder="e.g. Cigna pre-authorization requirements" autocomplete="off"></label>
@@ -6370,7 +6372,35 @@ function bindSetupStep(host, pc, isUpdate) {
   }
 
   // Setup progression is handled entirely by the bottom footer.
-  bindSaveFooter(host, pc, () => {
+  // Local AI deep analysis in Agent setup
+  const wfAiBtn = host.querySelector("#wfRunLocalAiBtn");
+  if (wfAiBtn) wfAiBtn.addEventListener("click", async () => {
+    try {
+      wfAiBtn.disabled = true; wfAiBtn.textContent = "Loading AI model...";
+      const batch = wfBatch();
+      if (!batch) { showToast("No draft."); wfAiBtn.disabled=false; wfAiBtn.textContent="Run deeper AI analysis (browser)"; return; }
+      const evIds = pc.evidenceFileIds || [];
+      let done = false;
+      for (const fid of evIds) {
+        const ef = (batch.evidenceFiles||[]).find(f=>f.id===fid);
+        if (ef && ef.textContent && ef.textContent.trim()) {
+          const analysis = await analyzeDocTextWithLocalAi(ef.textContent, ef.name);
+          pc.aiAnalysis = analysis;
+          done = true;
+          break;
+        }
+      }
+      if (!done) showToast("No readable text found in uploaded files. Use .txt/.md/.csv for AI analysis.");
+      else showToast("AI analysis updated.");
+      renderSetupStep(host);
+    } catch(e) {
+      console.error(e);
+      showToast("AI failed: " + (e && e.message ? e.message : e));
+      wfAiBtn.disabled = false; wfAiBtn.textContent = "Run deeper AI analysis (browser)";
+    }
+  });
+
+    bindSaveFooter(host, pc, () => {
     const title = pc.title && pc.title.trim();
     const hasPath = !!(pc.hierarchyPath && pc.hierarchyPath.length);
     if (!title) { showToast("A card title is required"); return; }
