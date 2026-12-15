@@ -5328,14 +5328,38 @@ async function addWorkflowSourceFiles(fileList) {
   const batch = wfBatch();
   if (!batch || wfState.type === "update") return;
   batch.evidenceFiles = batch.evidenceFiles || [];
-  const textExt = new Set(["txt","md","csv","json"]);
+  const textExt = new Set(["txt","md","csv","json","eml"]);
   for (const file of [...fileList]) {
     if (!validWorkflowFile(file) || batch.evidenceFiles.length >= 10) continue;
     const id = "f-" + wpNextEid();
     const ext = file.name.split(".").pop().toLowerCase();
-    const entry = { id, name: file.name, size: file.size, extension: ext, sourceTypeApplied: inferSourceType(file), textContent: "" };
+    const entry = { id, name: file.name, size: file.size, extension: ext, sourceTypeApplied: inferSourceType(file), textContent: "", aiNote: "" };
     if (textExt.has(ext)) {
-      try { entry.textContent = await file.text(); } catch(e) { entry.textContent = ""; }
+      try { entry.textContent = await file.text(); } catch(e) { entry.textContent = ""; entry.aiNote = "Could not read file text."; }
+    } else if (ext === "pdf") {
+      try {
+        showToast("Extracting text from PDF: " + file.name + " ...");
+        const ab = await file.arrayBuffer();
+        const pdfjsLib = await import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs");
+        if (pdfjsLib.GlobalWorkerOptions) pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs";
+        const pdf = await pdfjsLib.getDocument({data: ab}).promise;
+        let txt = "";
+        const maxPages = Math.min(pdf.numPages, 20);
+        for (let p=1; p<=maxPages; p++) {
+          const page = await pdf.getPage(p);
+          const content = await page.getTextContent();
+          txt += content.items.map(it=>it.str).join(" ") + "\n";
+        }
+        entry.textContent = txt.trim().slice(0, 20000);
+        if (!entry.textContent) entry.aiNote = "No text could be extracted from this PDF (it may be scanned/images).";
+      } catch(e) {
+        console.warn("pdf parse failed", e);
+        entry.aiNote = "PDF text extraction failed (complex or scanned). Try uploading a text summary.";
+      }
+    } else if (["doc","docx","xls","xlsx","ppt","pptx"].includes(ext)) {
+      entry.aiNote = "Cannot extract text from " + ext.toUpperCase() + " in the browser. Upload a .txt/.md summary or paste key content for AI analysis.";
+    } else {
+      entry.aiNote = "File type not supported for text extraction. Upload a .txt/.md/.csv or PDF for AI analysis.";
     }
     batch.evidenceFiles.push(entry);
     const idx = batch.proposedCards.length;
@@ -5353,12 +5377,17 @@ async function addWorkflowSourceFiles(fileList) {
       try {
         const analysis = analyzeDocTextForCards(entry.textContent, file.name);
         pc.aiAnalysis = analysis;
+        pc.aiNote = "";
         const topSim = analysis.similar && analysis.similar[0];
         let msg = "AI suggestion for " + file.name + ": " + analysis.suggestedFormat + ". ";
         if (topSim) msg += "Similar card: " + (topSim.ref||"") + " (" + (topSim.title||"") + "). ";
         else msg += "No similar card found (new card suggested). ";
         showToast(msg.slice(0, 200));
       } catch(e) { console.warn("analysis failed", e); }
+    } else {
+      pc.aiAnalysis = null;
+      pc.aiNote = entry.aiNote || "No readable text extracted. For best results upload .txt/.md/.csv or a text-based PDF.";
+      showToast(file.name + ": " + pc.aiNote.slice(0, 120));
     }
   }
   wfSelectCardIndex(Math.min(wfState.currentCardIndex, Math.max(0, batch.proposedCards.length - 1)));
@@ -6205,7 +6234,7 @@ function renderSetupStep(host) {
           <div class="wf-section-rule"><span>2</span>Card title & keywords</div>
           <h2 class="wf-setup-h">Card ${cardNo} of ${totalCards}${isUpdate ? " (update)" : ""}</h2>
           <div class="wf-primary-file">${primaryEvidence ? `<span class="file-icon">${escapeHtml(primaryEvidence.extension.toUpperCase())}</span><span>Primary evidence (seeds title): <strong>${escapeHtml(primaryEvidence.name)}</strong></span>` : `<span class="wf-hint">No source evidence attached</span>`}</div>
-          ${pc.aiAnalysis ? `<div class="wf-match-box" style="margin:10px 0;border-left:4px solid #2f7d57"><strong>AI analysis (from uploaded text)</strong><small><strong>Suggested format:</strong> ${escapeHtml(pc.aiAnalysis.suggestedFormat||"")}</small>${(pc.aiAnalysis.similar||[]).slice(0,3).map(s=>`<small>Similar card: ${escapeHtml(s.ref||"")} — ${escapeHtml(s.title||"")} (score ${s.score})</small>`).join("")}${(pc.aiAnalysis.plan||[]).map(p=>`<small>• ${escapeHtml(p)}</small>`).join("")}</div>` : (primaryEvidence && (primaryEvidence.extension==='txt'||primaryEvidence.extension==='md'||primaryEvidence.extension==='csv'||primaryEvidence.extension==='json') ? `<div class="wf-hint" style="margin:8px 0">Analyzing file... if no result, the file may be empty or unreadable.</div>` : `<div class="wf-hint" style="margin:8px 0">Tip: upload a .txt/.md/.csv file to get AI suggestions (similar cards, update vs new, recommended format).</div>`) }
+          ${pc.aiAnalysis ? `<div class="wf-match-box" style="margin:10px 0;border-left:4px solid #2f7d57"><strong>AI analysis (from uploaded text)</strong><small><strong>Suggested format:</strong> ${escapeHtml(pc.aiAnalysis.suggestedFormat||"")}</small>${(pc.aiAnalysis.similar||[]).slice(0,3).map(s=>`<small>Similar card: ${escapeHtml(s.ref||"")} — ${escapeHtml(s.title||"")} (score ${s.score})</small>`).join("")}${(pc.aiAnalysis.plan||[]).map(p=>`<small>• ${escapeHtml(p)}</small>`).join("")}</div>` : `<div class="wf-hint" style="margin:8px 0">${escapeHtml(pc.aiNote || "Tip: upload .txt/.md/.csv or text-based PDF for AI analysis. For Word/Excel/PowerPoint, upload a text summary for now.")}</div>`}
           <div class="action-row" style="margin:6px 0;flex-wrap:wrap"><button class="button" type="button" id="wfRunLocalAiBtn" title="Download small AI model in browser (once)">Run deeper AI analysis (browser)</button></div>
 
           <h2 class="wf-setup-h">Card title</h2>
