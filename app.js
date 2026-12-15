@@ -2040,6 +2040,7 @@ function activateView(viewName) {
   if (viewName === "home") showOrbitState();
   if (viewName === "tree") renderTree();
   if (viewName === "requests") renderManagerRequests();
+  if (viewName === "drafts") renderManagerDrafts();
   if (viewName === "pending") renderPendingRequests();
   if (viewName === "agentdrafts") renderAgentDrafts();
   if (viewName === "editor") renderManagerDraftEditor();
@@ -4185,7 +4186,61 @@ $$(`[data-requires-privacy]`).forEach((button) => button.addEventListener("click
     check.focus();
     return;
   }
-  showToast(button.textContent.trim() === "Create drafts" ? "Drafts created for manager review" : "Request submitted to Agent Requests");
+  const label = (button.textContent || "").trim();
+  if (label === "Create drafts") {
+    try {
+      const intakePanel = document.querySelector('[data-view-panel="intake"]');
+      const groupSel = intakePanel ? intakePanel.querySelector('select') : null;
+      const refInput = intakePanel ? intakePanel.querySelector('input[placeholder*="KH-"]') : null;
+      const groupMode = groupSel ? groupSel.value : "One card";
+      const existingRef = refInput ? (refInput.value || "").trim() : "";
+      const files = (typeof queuedFiles !== "undefined" && queuedFiles.intake) ? queuedFiles.intake.slice() : [];
+      const isUpdate = groupMode.includes("Update") && existingRef;
+      const draft = {
+        id: (typeof nextWorkflowId === "function" ? nextWorkflowId("MD") : ("MD-" + Date.now())),
+        status: "MANAGER_DRAFT",
+        type: isUpdate ? "UPDATE_CARD" : "NEW_CARD",
+        targetCardRef: isUpdate ? existingRef : "",
+        baseVersion: 0,
+        baseHierarchyPath: "",
+        resolvedHierarchyPath: isUpdate ? ("Update: " + existingRef) : "Unassigned (set in editor)",
+        sourceRequestIds: [],
+        proposedTitle: isUpdate ? ("Update for " + existingRef) : ("New draft from intake (" + (files.length||0) + " file(s))"),
+        proposedSummary: "Draft created from Manager Intake Tray. Add details in the editor.",
+        sourceSections: {
+          "INTAKE": {
+            title: isUpdate ? ("Update " + existingRef) : "Intake draft",
+            summary: "Created from intake tray.",
+            attachments: files.map(f => ({ name: f.name, size: f.size, extension: f.extension, label: f.label || "Supporting" })),
+            textSections: [],
+            tables: [], flows: [], relatedCards: []
+          }
+        },
+        conflicts: [],
+        noteToManager: "Created via Intake Tray (group: " + groupMode + ").",
+        effectiveDate: "immediate",
+        effectiveDateValue: "",
+        createdBy: (typeof CURRENT_MANAGER !== "undefined" ? CURRENT_MANAGER : "Manager"),
+        createdAt: (typeof wfNow === "function" ? wfNow() : new Date().toISOString()),
+        updatedAt: (typeof wfNow === "function" ? wfNow() : new Date().toISOString()),
+      };
+      if (typeof ManagerDraftRepository !== "undefined" && ManagerDraftRepository.insert) {
+        ManagerDraftRepository.insert(draft);
+      } else {
+        try { const key="kh.workflow.managerDrafts.v1"; const list=JSON.parse(localStorage.getItem(key)||"[]"); list.push(draft); localStorage.setItem(key, JSON.stringify(list)); } catch(e){}
+      }
+      if (typeof queuedFiles !== "undefined") queuedFiles.intake = [];
+      if (typeof renderFileQueue === "function") renderFileQueue("intake");
+      showToast("Draft created: " + draft.id + ". Open Draft Queue to edit.");
+      // switch to drafts view
+      if (typeof activateView === "function") activateView("drafts");
+    } catch (e) {
+      console.error(e);
+      showToast("Could not create draft from intake.");
+    }
+    return;
+  }
+  showToast("Request submitted to Agent Requests");
 }));
 
 $("#selectReady").addEventListener("change", (event) => $$(".ready-checkbox").forEach((checkbox) => { checkbox.checked = event.target.checked; }));
@@ -8064,6 +8119,25 @@ const wfManagerState = {
 };
 
 
+
+function renderManagerDrafts() {
+  const host = document.querySelector('[data-view-panel="drafts"] .list-surface') || document.querySelector('[data-view-panel="drafts"]');
+  if (!host) return;
+  const drafts = (typeof ManagerDraftRepository !== "undefined" && ManagerDraftRepository.loadAll) ? ManagerDraftRepository.loadAll() : [];
+  if (!drafts.length) {
+    host.innerHTML = '<div class="page-heading"><span class="eyebrow">Manager workspace</span><h1>Draft Queue</h1><p>No Manager drafts yet. Create one from Agent Requests or from the workflow.</p></div>';
+    return;
+  }
+  let html = '<div class="list-toolbar"><span>' + drafts.length + ' draft(s)</span></div>';
+  drafts.slice().reverse().forEach(d => {
+    const isUpdate = d.type === "UPDATE_CARD";
+    html += '<div class="draft-row"><span class="type-label">' + (isUpdate?"Update":"New") + '</span><span><strong>' + escapeHtml(d.proposedTitle || "Untitled") + '</strong><small>' + escapeHtml(d.id) + ' • ' + escapeHtml(d.resolvedHierarchyPath || "") + '</small></span><span class="status ' + (d.status === "MANAGER_DRAFT" ? "needs" : "ready") + '">' + escapeHtml(d.status || "") + '</span><button class="button" type="button" data-open-mdraft="' + escapeHtml(d.id) + '">Open</button></div>';
+  });
+  host.innerHTML = html;
+  host.querySelectorAll("[data-open-mdraft]").forEach(btn => {
+    btn.addEventListener("click", () => { openManagerDraftEditor(btn.dataset.openMdraft); });
+  });
+}
 
 function renderManagerRequests() {
   if (!managerOnly()) return;
