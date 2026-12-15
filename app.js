@@ -9050,7 +9050,8 @@ async function renderEmailQueue(){
       '<div class="review-line"><strong>Summary</strong><span>' + escapeHtml(t.summary || item.body || "-") + '</span></div>' +
       '<div class="review-line"><strong>Keywords</strong><span>' + escapeHtml((t.suggestedKeywords||[]).join(", ") || "-") + '</span></div>' +
       '<details style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">Related cards / reasons</summary>' + related + '</details>' +
-      '<details style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">Email body</summary><pre style="white-space:pre-wrap;margin:8px 0 0;font:inherit">' + escapeHtml(item.body || "-") + '</pre></details>' +
+      ((item.attachments && item.attachments.length) ? '<div class="review-line"><strong>Attachments</strong><span>' + escapeHtml(item.attachments.map(a=>a.name+" ("+(a.size||0)+" bytes)").join(", ")) + '</span></div>' : '') +
+      '<details style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">Email body (incl. extracted attachments)</summary><pre style="white-space:pre-wrap;margin:8px 0 0;font:inherit">' + escapeHtml(item.body || "-") + '</pre></details>' +
       needs +
       '<div class="action-row" style="justify-content:flex-start;margin-top:10px;flex-wrap:wrap">' +
         '<button class="button button-primary" type="button" data-email-draft="' + escapeHtml(item.id) + '">Create draft from email</button>' +
