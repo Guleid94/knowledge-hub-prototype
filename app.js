@@ -5510,6 +5510,33 @@ async function analyzeDocTextWithLocalAi(text, filename){
   return base;
 }
 
+function wfGenerateDraftTableFromText(text){
+  const lines = (text||"").split(/\n+/).map(l=>l.trim()).filter(Boolean).slice(0, 30);
+  const rows = lines.map((ln, idx)=>{
+    // try split by | or tabs or multiple spaces
+    let parts = ln.split("|").map(p=>p.trim()).filter(Boolean);
+    if (parts.length < 2) parts = ln.split(/\t+/).map(p=>p.trim()).filter(Boolean);
+    if (parts.length < 2) parts = [ln];
+    return parts;
+  });
+  const maxCols = Math.max(1, ...rows.map(r=>r.length));
+  const header = rows[0] && rows.length > 1 ? rows[0] : ["Item", "Details"];
+  const dataRows = rows.length > 1 ? rows.slice(1) : rows;
+  const normalized = dataRows.map(r=>{ while(r.length < maxCols) r.push(""); return r.slice(0, maxCols); });
+  return { title: "Draft table (from document)", columns: header.slice(0,maxCols).map((h,i)=>h||("Column "+(i+1))), rows: normalized.slice(0,25) };
+}
+
+function wfGenerateDraftFlowFromText(text){
+  const lines = (text||"").split(/\n+/).map(l=>l.trim()).filter(Boolean);
+  const steps = lines.filter(l=>/^\d+[.)]\s+/.test(l) || /^[-*]\s+/.test(l) || /^(step|first|then|next|finally)\b/i.test(l)).slice(0,12);
+  const useSteps = steps.length >= 2 ? steps.map(s=>s.replace(/^[\d.)\-*\s]+/, "").trim()) : lines.slice(0,6).map(s=>s.slice(0,120));
+  const nodes = useSteps.map((s,i)=>({ id: "n"+(i+1), type: i===0?"start":(i===useSteps.length-1?"end":"step"), title: s.slice(0,80), detail: "" }));
+  const edges = [];
+  for(let i=0;i<nodes.length-1;i++) edges.push({ from: nodes[i].id, to: nodes[i+1].id });
+  return { title: "Draft flow (from document)", nodes, edges };
+}
+
+
 // Reassign a file to a specific target card id; move to "no card" for grouping into
 // a new/free card. Returns the target card the file now belongs to (or null).
 function wfMoveEvidenceFile(fileId, targetCardId) {
@@ -6249,7 +6276,7 @@ function renderSetupStep(host) {
           <div class="wf-section-rule"><span>2</span>Card title & keywords</div>
           <h2 class="wf-setup-h">Card ${cardNo} of ${totalCards}${isUpdate ? " (update)" : ""}</h2>
           <div class="wf-primary-file">${primaryEvidence ? `<span class="file-icon">${escapeHtml(primaryEvidence.extension.toUpperCase())}</span><span>Primary evidence (seeds title): <strong>${escapeHtml(primaryEvidence.name)}</strong></span>` : `<span class="wf-hint">No source evidence attached</span>`}</div>
-          ${pc.aiAnalysis ? `<div class="wf-match-box" style="margin:10px 0;border-left:4px solid #2f7d57"><strong>AI analysis (from uploaded text)</strong><small><strong>Suggested format:</strong> ${escapeHtml(pc.aiAnalysis.suggestedFormat||"")}</small>${pc.aiAnalysis.suggestedTitle ? `<small><strong>Suggested title:</strong> ${escapeHtml(pc.aiAnalysis.suggestedTitle)}</small>` : ""}${(pc.aiAnalysis.suggestedKeywords||[]).length ? `<small><strong>Suggested keywords:</strong> ${escapeHtml((pc.aiAnalysis.suggestedKeywords||[]).join(", "))}</small>` : ""}${pc.aiAnalysis.suggestedPathHint ? `<small><strong>Suggested location:</strong> ${escapeHtml(pc.aiAnalysis.suggestedPathHint)}</small>` : ""}${(pc.aiAnalysis.similar||[]).slice(0,2).map(s=>`<small>Similar: ${escapeHtml(s.ref||"")} — ${escapeHtml(s.title||"")}</small>`).join("")}${(pc.aiAnalysis.plan||[]).map(p=>`<small>• ${escapeHtml(p)}</small>`).join("")}<div class="action-row" style="margin-top:8px;flex-wrap:wrap"><button class="button button-primary" type="button" id="wfApplyAiSuggestionsBtn">Apply AI suggestions (title + keywords)</button></div></div>` : `<div class="wf-hint" style="margin:8px 0">${escapeHtml(pc.aiNote || "Tip: upload .txt/.md/.csv or text-based PDF for AI analysis. For Word/Excel/PowerPoint, upload a text summary for now.")}</div>`}
+          ${pc.aiAnalysis ? `<div class="wf-match-box" style="margin:10px 0;border-left:4px solid #2f7d57"><strong>AI analysis (from uploaded text)</strong><small><strong>Suggested format:</strong> ${escapeHtml(pc.aiAnalysis.suggestedFormat||"")}</small>${pc.aiAnalysis.suggestedTitle ? `<small><strong>Suggested title:</strong> ${escapeHtml(pc.aiAnalysis.suggestedTitle)}</small>` : ""}${(pc.aiAnalysis.suggestedKeywords||[]).length ? `<small><strong>Suggested keywords:</strong> ${escapeHtml((pc.aiAnalysis.suggestedKeywords||[]).join(", "))}</small>` : ""}${pc.aiAnalysis.suggestedPathHint ? `<small><strong>Suggested location:</strong> ${escapeHtml(pc.aiAnalysis.suggestedPathHint)}</small>` : ""}${(pc.aiAnalysis.similar||[]).slice(0,2).map(s=>`<small>Similar: ${escapeHtml(s.ref||"")} — ${escapeHtml(s.title||"")}</small>`).join("")}${(pc.aiAnalysis.plan||[]).map(p=>`<small>• ${escapeHtml(p)}</small>`).join("")}<div class="action-row" style="margin-top:8px;flex-wrap:wrap"><button class="button button-primary" type="button" id="wfApplyAiSuggestionsBtn">Apply AI suggestions (title + keywords)</button>${(pc.aiAnalysis.hasTableHints||String(pc.aiAnalysis.suggestedFormat||"").includes("Table"))?'<button class="button" type="button" id="wfGenTableBtn">Create draft table from text</button>':""}${(pc.aiAnalysis.hasSteps||String(pc.aiAnalysis.suggestedFormat||"").includes("Flow"))?'<button class="button" type="button" id="wfGenFlowBtn">Create draft steps from text</button>':""}</div></div>` : `<div class="wf-hint" style="margin:8px 0">${escapeHtml(pc.aiNote || "Tip: upload .txt/.md/.csv or text-based PDF for AI analysis. For Word/Excel/PowerPoint, upload a text summary for now.")}</div>`}
           <div class="action-row" style="margin:6px 0;flex-wrap:wrap"><button class="button" type="button" id="wfRunLocalAiBtn" title="Download small AI model in browser (once)">Run deeper AI analysis (browser)</button></div>
 
           <h2 class="wf-setup-h">Card title</h2>
@@ -6433,6 +6460,31 @@ function bindSetupStep(host, pc, isUpdate) {
     renderTermBlock(host, pc);
     showToast("Applied AI suggestions (title + keywords). Set location in the hierarchy if needed.");
     renderSetupStep(host);
+  });
+
+  const wfGenTableBtn = host.querySelector("#wfGenTableBtn");
+  if (wfGenTableBtn) wfGenTableBtn.addEventListener("click", () => {
+    const batch = wfBatch(); const evIds = pc.evidenceFileIds || [];
+    let text = "";
+    for (const fid of evIds) { const ef = (batch && batch.evidenceFiles||[]).find(f=>f.id===fid); if (ef && ef.textContent) { text = ef.textContent; break; } }
+    if (!text.trim()) { showToast("No extracted text available to build a table."); return; }
+    pc.table = wfGenerateDraftTableFromText(text);
+    wfMarkUnsaved();
+    showToast("Draft table created. Continue to Build step to refine it.");
+    wfState.step = "build";
+    renderAgentWorkflow();
+  });
+  const wfGenFlowBtn = host.querySelector("#wfGenFlowBtn");
+  if (wfGenFlowBtn) wfGenFlowBtn.addEventListener("click", () => {
+    const batch = wfBatch(); const evIds = pc.evidenceFileIds || [];
+    let text = "";
+    for (const fid of evIds) { const ef = (batch && batch.evidenceFiles||[]).find(f=>f.id===fid); if (ef && ef.textContent) { text = ef.textContent; break; } }
+    if (!text.trim()) { showToast("No extracted text available to build steps."); return; }
+    pc.flow = wfGenerateDraftFlowFromText(text);
+    wfMarkUnsaved();
+    showToast("Draft flow/steps created. Continue to Build step to refine it.");
+    wfState.step = "build";
+    renderAgentWorkflow();
   });
 
     // Local AI deep analysis in Agent setup
