@@ -8698,7 +8698,7 @@ function renderManagerDraftEditor() {
     try {
       aiBtn.disabled = true; aiBtn.textContent = "Loading AI model...";
       const batch = (typeof wfState!=="undefined" && wfState && wfState.draft) ? wfState.draft : null;
-      if (!batch || !batch.proposedCards || !batch.proposedCards.length) { showToast("No draft/cards to analyze."); aiBtn.disabled=false; aiBtn.textContent="Run Local AI analysis (browser)"; return; }
+      if (!batch || !batch.proposedCards || !batch.proposedCards.length) { showToast("No active workflow draft in memory. Start from Manager → New card, upload .txt/.md/.csv files, then use this button in the editor."); aiBtn.disabled=false; aiBtn.textContent="Run Local AI analysis (browser)"; return; }
       let count = 0;
       for (const pc of batch.proposedCards) {
         // find text content from evidence files
