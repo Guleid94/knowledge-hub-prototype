@@ -30,7 +30,6 @@
         <span class="eyebrow nav-group-label">Knowledge management</span>
         <button class="nav-button" data-view="requests" type="button" title="Agent requests"><span class="nav-token">R</span><span class="nav-label">Agent requests</span></button>
         <button class="nav-button" data-view="intake" type="button" title="Intake"><span class="nav-token">I</span><span class="nav-label">Intake</span></button>
-        <button class="nav-button" data-view="emailqueue" type="button" title="Email queue"><span class="nav-token">@</span><span class="nav-label">Email queue</span></button>
         <button class="nav-button" data-view="drafts" type="button" title="Drafts"><span class="nav-token">D</span><span class="nav-label">Drafts</span></button>
         <button class="nav-button" data-view="published" type="button" title="Published knowledge"><span class="nav-token">P</span><span class="nav-label">Published knowledge</span></button>
         <button class="nav-button" data-view="tree" type="button" title="Knowledge tree"><span class="nav-token">T</span><span class="nav-label">Knowledge tree</span></button>
@@ -204,7 +203,6 @@
         <div class="surface manager-workspace-list">
           <button class="manager-workspace-row" data-view="requests" type="button"><span><strong>Agent requests</strong><small>Review suggested information and possible matches.</small></span><span aria-hidden="true">→</span></button>
           <button class="manager-workspace-row" data-view="intake" type="button"><span><strong>Intake</strong><small>Prepare uploaded files as drafts for later review.</small></span><span aria-hidden="true">→</span></button>
-          <button class="manager-workspace-row" data-view="emailqueue" type="button"><span><strong>Email queue</strong><small>Simulated email intake. Triage messages, match cards/keywords, and create drafts for confirmation.</small></span><span aria-hidden="true">→</span></button>
           <button class="manager-workspace-row" data-view="drafts" type="button"><span><strong>Drafts</strong><small>Open work that is ready or needs completion.</small></span><span aria-hidden="true">→</span></button>
           <button class="manager-workspace-row" data-view="published" type="button"><span><strong>Published knowledge</strong><small>Review approved, review-due, and archived references.</small></span><span aria-hidden="true">→</span></button>
           <button class="manager-workspace-row" data-view="tree" type="button"><span><strong>Knowledge tree</strong><small>Maintain the hierarchy shared with the Agent Page.</small></span><span aria-hidden="true">→</span></button>
@@ -228,14 +226,6 @@
       </section>
 
       
-      <section class="view" data-view-panel="emailqueue" aria-labelledby="emailQueueHeading" hidden>
-        <div class="page-heading">
-          <span class="eyebrow">Manager workspace · Agentic intake</span>
-          <h1 id="emailQueueHeading">Email queue</h1>
-          <p>Simulated email intake for testing. Emails are triaged against existing cards/keywords and queued for Manager confirmation. No auto-publish.</p>
-        </div>
-        <div class="surface intake-surface" id="emailQueuePanel"></div>
-      </section>
 <section class="view" data-view-panel="drafts" aria-labelledby="draftsHeading" hidden>
         <div class="page-heading"><span class="eyebrow">Manager workspace</span><h1 id="draftsHeading">Draft Queue</h1><p>A clean operational list. Only ready drafts can be selected for publishing.</p></div>
         <div class="surface list-surface">
@@ -393,6 +383,6 @@
   <script src="knowledge-search.js?v=20260913a"></script>
   <script src="location-selector.js?v=20260913a"></script>
   <script src="hierarchy-manager.js?v=20260913a"></script>
-  <script src="app.js?v=20261215b?v=20260913a"></script>
+  <script src="app.js?v=20261215c"></script>
 </body>
 </html>
