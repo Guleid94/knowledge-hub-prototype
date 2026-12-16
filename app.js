@@ -5358,9 +5358,9 @@ async function addWorkflowSourceFiles(fileList) {
         entry.aiNote = "PDF text extraction failed (complex or scanned). Try uploading a text summary.";
       }
     } else if (["doc","docx","xls","xlsx","ppt","pptx"].includes(ext)) {
-      entry.aiNote = "Cannot extract text from " + ext.toUpperCase() + " in the browser. Upload a .txt/.md summary or paste key content for AI analysis.";
+      entry.aiNote = "Cannot extract text from " + ext.toUpperCase() + " in the browser. Open the file, copy the key content, then paste it in the “Analyze document” box below for AI analysis.";
     } else {
-      entry.aiNote = "File type not supported for text extraction. Upload a .txt/.md/.csv or PDF for AI analysis.";
+      entry.aiNote = "File type not supported for text extraction. Upload a .txt/.md/.csv or PDF, or paste content in the “Analyze document” box below.";
     }
     batch.evidenceFiles.push(entry);
     const idx = batch.proposedCards.length;
@@ -9433,14 +9433,13 @@ async function renderEmailQueue(){
       '<label>HF token<input id="aiHfToken" type="password" value="' + escapeHtml(ai.hfToken || "") + '" placeholder="hf_..."></label>' +
     '</div>' +
     '<div class="action-row" style="justify-content:flex-start;margin-top:8px;flex-wrap:wrap"><button class="button" type="button" id="saveAiSettingsBtn">Save AI settings</button><button class="button" type="button" id="downloadLocalAiBtn">Download local AI model (browser)</button></div><small>Local model option uses Hugging Face Transformers.js in-browser (downloads once, then cached by browser). Best for small triage/classification; not full autonomous management.</small></div>' +
-    '<div class="wf-match-box" style="margin:0 0 14px"><strong>Analyze document (AI-assisted)</strong><small>Upload a text/Markdown/CSV file. The system checks for similar existing cards (by keywords/content), suggests title/keywords, and can use HF API if configured. For PDFs, paste text below for now.</small>' +
+    '<div class="wf-match-box" style="margin:0 0 14px"><strong>Analyze document (AI-assisted)</strong><small>Upload .txt/.md/.csv (PDF text is extracted automatically). For Word, Excel, PowerPoint, or scanned PDFs, open the file, copy the key content, then paste it below. The system checks for similar existing cards and suggests a title, keywords, and format.</small>' +
     '<div style="display:grid;gap:8px;margin-top:10px">' +
-      '<label>Upload file (.txt,.md,.csv)<input id="analyzeDocFile" type="file" accept=".txt,.md,.csv,.json,text/*"></label>' +
-      '<label>Or paste text<textarea id="analyzeDocText" rows="4" placeholder="Paste document text here..."></textarea></label>' +
+      '<label>Upload file (.txt, .md, .csv)<input id="analyzeDocFile" type="file" accept=".txt,.md,.csv,.json,text/*"></label>' +
+      '<label>Or paste text (recommended for Office files)<textarea id="analyzeDocText" rows="5" placeholder="Paste extracted or copied text here (from Word/Excel/PowerPoint/PDF). Include headings and key steps if possible..."></textarea></label>' +
       '<div class="action-row" style="justify-content:flex-start;flex-wrap:wrap"><button class="button button-primary" type="button" id="analyzeDocBtn">Analyze document</button></div>' +
       '<div id="analyzeDocResult" class="wf-hint"></div>' +
-    '</div></div>' +
-    '<div class="wf-match-box" style="margin:0 0 14px"><strong>Queue (' + list.length + ')</strong><small>Multiple emails are supported. Each is triaged, linked to related cards/keywords, and waits for Manager confirmation.</small></div>' + (rows || '<p class="empty-state">No emails in queue yet.</p>') +
+    '</div></div>' +    '<div class="wf-match-box" style="margin:0 0 14px"><strong>Queue (' + list.length + ')</strong><small>Multiple emails are supported. Each is triaged, linked to related cards/keywords, and waits for Manager confirmation.</small></div>' + (rows || '<p class="empty-state">No emails in queue yet.</p>') +
     '<div class="wf-match-box" style="margin-top:14px"><strong>How to connect real email (production)</strong><small>1) Use a real domain/mailbox (Microsoft 365/Google Workspace) or Cloudflare Email Routing. 2) Forward/CC to an inbox webhook endpoint. 3) Backend receives message (Graph/IMAP/webhook), stores it, runs triage, and shows it in this queue. 4) Manager confirms draft/publish. This prototype already uses the same queue/triage/draft flow.</small></div>';
   $("#copyInboxAddress")?.addEventListener("click", async () => { try { await navigator.clipboard.writeText(emailInboxAddress()); showToast("Inbox address copied."); } catch { showToast(emailInboxAddress()); } });
   $("#receiveEmailBtn")?.addEventListener("click", () => { const item = receiveEmailIntoQueue({ from: $("#emailFrom")?.value || "", to: $("#emailTo")?.value || emailInboxAddress(), cc: $("#emailCc")?.value || "", subject: $("#emailSubject")?.value || "", body: $("#emailBody")?.value || "", source: "Simulated email" }); if (item) { showToast(item.id + " received and triaged."); renderEmailQueue(); } });
