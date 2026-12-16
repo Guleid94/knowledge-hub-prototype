@@ -2038,6 +2038,7 @@ function activateView(viewName) {
   $("#sideNav").classList.remove("is-open");
   $("#menuButton").setAttribute("aria-expanded", "false");
   if (viewName === "home") showOrbitState();
+  if (viewName === "ai") openAiAssistantView();
   if (viewName === "tree") renderTree();
   if (viewName === "requests") renderManagerRequests();
   if (viewName === "drafts") renderManagerDrafts();
@@ -5431,8 +5432,9 @@ function analyzeDocTextForCards(text, filename){
   const suggestedFormat = hasSteps ? "Process Flow (steps/procedure detected)" : (hasTableHints ? "Table / checklist (list-like content detected)" : "Summary + key points");
   let similar = [];
   try {
-    if (typeof KnowledgeSearch !== "undefined" && KnowledgeSearch.rank) {
-      similar = KnowledgeSearch.rank(cards, (t.slice(0,1500) || filename || ""), {limit:6}).slice(0,4);
+    if (typeof KnowledgeSearch !== "undefined" && KnowledgeSearch.search) {
+      similar = KnowledgeSearch.search({ query: (t.slice(0,1500) || filename || ""), scopeHierarchyNodeId: "root", cards })
+        .slice(0,4).map((r) => ({ ref: r.card.ref, title: r.card.title, score: r.score, path: r.card.path || "" }));
     }
   } catch(e) {}
   const top = similar[0];
@@ -5523,17 +5525,17 @@ function wfGenerateDraftTableFromText(text){
   const header = rows[0] && rows.length > 1 ? rows[0] : ["Item", "Details"];
   const dataRows = rows.length > 1 ? rows.slice(1) : rows;
   const normalized = dataRows.map(r=>{ while(r.length < maxCols) r.push(""); return r.slice(0, maxCols); });
-  return { title: "Draft table (from document)", columns: header.slice(0,maxCols).map((h,i)=>h||("Column "+(i+1))), rows: normalized.slice(0,25) };
+  return { id: workflowUuid(), title: "Draft table (from document)", columns: header.slice(0,maxCols).map((h,i)=>h||("Column "+(i+1))), rows: normalized.slice(0,25) };
 }
 
 function wfGenerateDraftFlowFromText(text){
   const lines = (text||"").split(/\n+/).map(l=>l.trim()).filter(Boolean);
   const steps = lines.filter(l=>/^\d+[.)]\s+/.test(l) || /^[-*]\s+/.test(l) || /^(step|first|then|next|finally)\b/i.test(l)).slice(0,12);
   const useSteps = steps.length >= 2 ? steps.map(s=>s.replace(/^[\d.)\-*\s]+/, "").trim()) : lines.slice(0,6).map(s=>s.slice(0,120));
-  const nodes = useSteps.map((s,i)=>({ id: "n"+(i+1), type: i===0?"start":(i===useSteps.length-1?"end":"step"), title: s.slice(0,80), detail: "" }));
+  const nodes = useSteps.map((s,i)=>({ id: "n"+(i+1), type: /\?\s*$/.test(s) ? "decision" : "step", title: s.replace(/\?\s*$/, "").slice(0,80), detail: "" }));
   const edges = [];
-  for(let i=0;i<nodes.length-1;i++) edges.push({ from: nodes[i].id, to: nodes[i+1].id });
-  return { title: "Draft flow (from document)", nodes, edges };
+  for(let i=0;i<nodes.length-1;i++) edges.push({ id: "e"+(i+1), sourceNodeId: nodes[i].id, targetNodeId: nodes[i+1].id, label: "" });
+  return { id: workflowUuid(), title: "Draft flow (from document)", nodes, edges };
 }
 
 
@@ -9318,7 +9320,7 @@ function triageEmailItem(item){
   const directRef = refMatch ? refMatch[0].toUpperCase() : "";
   const directCard = directRef ? cards.find(c => String(c.ref).toUpperCase() === directRef) : null;
   const query = [item.subject, item.body].join(" ").replace(/\s+/g," ").trim().slice(0,280);
-  const ranked = KnowledgeSearch.rank(cards, query, { limit: 5, locations: ["reference","title","keywords","hierarchy","aliases"] }).filter(r => r && r.card);
+  const ranked = KnowledgeSearch.search({ query, scopeHierarchyNodeId: "root", cards, options: { locations: ["reference","title","keywords","hierarchy","aliases"] } }).slice(0,5).filter(r => r && r.card);
   const related = [];
   if (directCard) related.push({ ref: directCard.ref, title: directCard.title, reason: "Direct card reference found in email (" + directRef + ")", confidence: "High" });
   ranked.forEach(r => { if (related.some(x=>x.ref===r.card.ref)) return; const reason = (r.matchedLocations && r.matchedLocations.length) ? ("Matched by " + r.matchedLocations.join(", ")) : "Matched by keywords/content"; related.push({ ref: r.card.ref, title: r.card.title, reason, confidence: directCard ? "Medium" : (related.length===0 ? "Medium" : "Low") }); });
@@ -9371,7 +9373,7 @@ function createDraftFromEmail(emailId){
 
 async function analyzeDocumentText(text, filename){
   const query = (text||"").slice(0,2000);
-  const ranked = (typeof KnowledgeSearch !== "undefined" && KnowledgeSearch.rank) ? KnowledgeSearch.rank(cards, query, {limit:5}) : [];
+  const ranked = (typeof KnowledgeSearch !== "undefined" && KnowledgeSearch.search) ? KnowledgeSearch.search({ query, scopeHierarchyNodeId: "root", cards }).slice(0,5) : [];
   const lines = (text||"").split(/\n+/).map(s=>s.trim()).filter(Boolean).slice(0,30);
   const suggestedTitle = lines[0] ? lines[0].slice(0,120) : (filename||"Uploaded document");
   const kws = Array.from(new Set(query.toLowerCase().split(/[^a-z0-9]+/).filter(w=>w.length>3 && !["this","that","with","from","have","your","will","please"].includes(w)))).slice(0,10);
@@ -9476,7 +9478,7 @@ let voiceRecognition = null; let voiceListening = false; let lastSpacePress = 0;
 function setVoiceStatus(msg, show=true){ const el=$("#voiceSearchStatus"); if(!el) return; el.style.display = show && msg ? "block" : "none"; el.textContent = msg || ""; }
 function stopVoiceDictation(){ if (voiceRecognition && voiceListening) { try { voiceRecognition.stop(); } catch {} } voiceListening=false; const btn=$("#voiceSearchBtn"); if(btn) btn.textContent="🎤"; }
 function startVoiceDictation(){ const SR = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SR) { setVoiceStatus("Voice dictation is not supported in this browser. Use Chrome/Edge on desktop or Android, or type your search."); showToast("Voice dictation not supported in this browser."); return; } if (voiceListening) { stopVoiceDictation(); setVoiceStatus("Dictation stopped."); return; } const rec = new SR(); voiceRecognition = rec; rec.lang = "en-US"; rec.interimResults = true; rec.continuous = false; let finalText = ""; voiceListening = true; const btn=$("#voiceSearchBtn"); if(btn) btn.textContent="⏺"; setVoiceStatus("Listening... speak your search. (Press mic or Space twice to stop)"); rec.onresult = (e) => { let interim = ""; for (let i = e.resultIndex; i < e.results.length; i++) { const t = e.results[i][0].transcript; if (e.results[i].isFinal) finalText += t + " "; else interim += t; } const input = $("#searchInput"); if (input) { input.value = (finalText + interim).trim(); input.focus(); } }; rec.onerror = (e) => { voiceListening=false; if(btn) btn.textContent="🎤"; setVoiceStatus("Dictation error: " + (e.error || "unknown") + ". You can type your search."); }; rec.onend = () => { const wasListening = voiceListening; voiceListening=false; if(btn) btn.textContent="🎤"; const input = $("#searchInput"); const value = input ? input.value.trim() : ""; if (value) { setVoiceStatus("Dictation captured: \"" + value + "\". Searching relevant cards..."); $("#searchForm")?.dispatchEvent(new Event("submit", {cancelable:true, bubbles:true})); } else if (wasListening) { setVoiceStatus("No speech detected. Try again or type your search."); } }; try { rec.start(); } catch (e) { voiceListening=false; if(btn) btn.textContent="🎤"; setVoiceStatus("Could not start dictation. Please allow microphone access."); } }
-document.addEventListener("DOMContentLoaded", () => { const vb = $("#voiceSearchBtn"); if (vb) vb.addEventListener("click", startVoiceDictation); document.addEventListener("keydown", (e) => { if (e.code !== "Space") return; const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase(); const typing = tag === "input" || tag === "textarea" || tag === "select" || (document.activeElement && document.activeElement.isContentEditable); if (typing) return; const now = Date.now(); if (now - lastSpacePress < 400) { e.preventDefault(); startVoiceDictation(); lastSpacePress = 0; } else { lastSpacePress = now; } }); });
+document.addEventListener("DOMContentLoaded", () => { const vb = $("#voiceSearchBtn"); if (vb) vb.addEventListener("click", startVoiceDictation); document.addEventListener("keydown", (e) => { if (e.code !== "Space") return; if ($("#aiState") && !$("#aiState").hidden) return; const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase(); const typing = tag === "input" || tag === "textarea" || tag === "select" || (document.activeElement && document.activeElement.isContentEditable); if (typing) return; const now = Date.now(); if (now - lastSpacePress < 400) { e.preventDefault(); startVoiceDictation(); lastSpacePress = 0; } else { lastSpacePress = now; } }); });
 
 
 
@@ -9570,4 +9572,624 @@ document.addEventListener("DOMContentLoaded", () => {
       } catch(err) { console.error(err); showToast("Local AI failed: " + (err && err.message ? err.message : err)); }
     }
   });
+});
+
+
+/* ===== Local Ollama AI assistant (Agent view) =====
+   All prompts are sent to /api/ollama/* on this machine. The server proxy talks
+   only to Ollama at localhost:11434 (or OLLAMA_HOST if explicitly configured). */
+const OLLAMA_CHAT_KEY = "kh.ollama.chat.v1";
+const OLLAMA_MODEL_KEY = "kh.ollama.model.v1";
+const ollamaState = {
+  running: false,
+  models: [],
+  model: "",
+  messages: [],
+  busy: false,
+  statusChecked: false,
+  listening: false,
+  recognition: null,
+};
+
+function aiWelcomeMessage() {
+  return {
+    id: "ai-" + Date.now().toString(36),
+    role: "assistant",
+    content: "Hi. Ask me by keywords and I will point you to an approved card. If none fits, I will say so and prepare a new-card draft with a title, keywords, location hint, and text/table/steps you can review.",
+    meta: { decision: "clarify", matchedRefs: [], questions: [], proposal: null, sourceQuery: "" },
+  };
+}
+
+function aiSafeGet(key) { try { return localStorage.getItem(key) || ""; } catch (e) { return ""; } }
+function aiSafeSet(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+
+function aiLoadChatHistory() {
+  try {
+    const raw = localStorage.getItem(OLLAMA_CHAT_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    ollamaState.messages = Array.isArray(list) && list.length
+      ? list.filter((m) => m && ["user", "assistant"].includes(m.role) && String(m.content || "").trim()).slice(-20)
+      : [aiWelcomeMessage()];
+  } catch (e) {
+    ollamaState.messages = [aiWelcomeMessage()];
+  }
+}
+
+function aiSaveChatHistory() {
+  try {
+    const slim = ollamaState.messages.slice(-20).map((m) => ({
+      id: m.id,
+      role: m.role,
+      content: String(m.content || "").slice(0, 8000),
+      meta: m.meta ? { ...m.meta, raw: undefined } : undefined,
+    }));
+    localStorage.setItem(OLLAMA_CHAT_KEY, JSON.stringify(slim));
+  } catch (e) {}
+}
+
+function aiSetStatus(text, kind) {
+  const el = $("#aiStatusText");
+  const dot = $("#aiStatusDot");
+  if (el) el.textContent = text;
+  if (dot) {
+    dot.classList.toggle("is-online", kind === "online");
+    dot.classList.toggle("is-offline", kind === "offline");
+  }
+}
+
+function aiFormatText(value) {
+  return escapeHtml(String(value == null ? "" : value)).replace(/\n/g, "<br>");
+}
+
+function aiCurrentModel() {
+  const select = $("#aiModelSelect");
+  return (select && select.value) || ollamaState.model || "qwen2.5:7b-instruct";
+}
+
+function aiGetMatches(query, limit = 6) {
+  const all = Array.isArray(cards) ? cards : [];
+  const q = String(query || "").trim();
+  if (!q || typeof KnowledgeSearch === "undefined" || !KnowledgeSearch.search) return [];
+  try {
+    return KnowledgeSearch.search({ query: q, scopeHierarchyNodeId: "root", cards: all }).slice(0, limit);
+  } catch (e) {
+    return [];
+  }
+}
+
+function aiRenderModelSelect() {
+  const select = $("#aiModelSelect");
+  if (!select) return;
+  const models = ollamaState.models || [];
+  if (!models.length) { select.hidden = true; select.innerHTML = ""; return; }
+  let chosen = ollamaState.model || aiSafeGet(OLLAMA_MODEL_KEY) || "";
+  if (!models.includes(chosen)) chosen = models.includes("qwen2.5:7b-instruct") ? "qwen2.5:7b-instruct" : models[0];
+  ollamaState.model = chosen;
+  select.innerHTML = models.map((name) => `<option value="${escapeHtml(name)}"${name === chosen ? " selected" : ""}>${escapeHtml(name)}</option>`).join("");
+  select.hidden = false;
+}
+
+async function aiRefreshStatus() {
+  aiSetStatus("Checking local AI…", "checking");
+  try {
+    const res = await fetch("/api/ollama/status", { cache: "no-store" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || "Local server does not expose Ollama");
+    ollamaState.running = !!data.running;
+    ollamaState.models = Array.isArray(data.models) ? data.models : [];
+    aiRenderModelSelect();
+    if (ollamaState.running && ollamaState.models.length) {
+      aiSetStatus("Ollama ready · " + ollamaState.models.length + " local model" + (ollamaState.models.length === 1 ? "" : "s"), "online");
+    } else if (ollamaState.running) {
+      aiSetStatus("Ollama is running, but no models found. Pull one with: ollama pull qwen2.5:7b-instruct", "offline");
+    } else {
+      aiSetStatus("Ollama not reachable. Start it, then Refresh. Local setup: python server.py", "offline");
+    }
+  } catch (e) {
+    ollamaState.running = false;
+    ollamaState.models = [];
+    aiRenderModelSelect();
+    aiSetStatus("Run this app with python server.py (not python -m http.server) to enable local AI.", "offline");
+  }
+  ollamaState.statusChecked = true;
+}
+
+function aiRenderContext(query) {
+  const summary = $("#aiContextSummary");
+  const host = $("#aiCardContext");
+  const all = Array.isArray(cards) ? cards : [];
+  const matches = aiGetMatches(query, 8);
+  const list = matches.length ? matches.map((r) => r.card) : all.slice(0, 12);
+  if (summary) summary.textContent = all.length + " approved card" + (all.length === 1 ? "" : "s") + " indexed locally" + (query && matches.length ? " · " + matches.length + " matched this question" : ".");
+  if (!host) return;
+  if (!list.length) { host.innerHTML = `<p class="wf-hint">No approved cards available yet.</p>`; return; }
+  host.innerHTML = list.map((card) => `
+    <div class="ai-context-card">
+      <strong><code>${escapeHtml(card.ref || "")}</code> · ${escapeHtml(card.title || "")}</strong>
+      <small>${escapeHtml(card.path || "")}</small>
+      <small>${escapeHtml((card.keywords || []).join(", "))}</small>
+    </div>`).join("");
+}
+
+function aiBuildSystemPrompt(query, matches) {
+  const all = Array.isArray(cards) ? cards : [];
+  const catalogue = all.slice(0, 60).map((c) => ({
+    ref: c.ref || "",
+    title: c.title || "",
+    path: c.path || c.hierarchyPathLabel || "",
+    keywords: Array.isArray(c.keywords) ? c.keywords.slice(0, 12) : [],
+    summary: String(c.summary || "").slice(0, 260),
+  }));
+  const ranked = matches.map((r, i) => ({
+    rank: i + 1,
+    ref: r.card.ref || "",
+    title: r.card.title || "",
+    path: r.card.path || "",
+    reason: (r.match && r.match.reason) || "",
+  }));
+  return [
+    "You are the Knowledge Hub assistant running locally with Ollama inside a prototype app.",
+    "Use only the supplied approved cards to say what knowledge already exists. Never invent a card reference, policy, or approval.",
+    "If a relevant card exists, identify it and explain briefly why it matches. If the request is ambiguous, ask at most two short clarifying questions.",
+    "If no suitable card exists, say clearly that no approved card was found and propose a NEW CARD draft with a title, keywords, summary, location hint, and the most useful format.",
+    "When the user asks for text, a table, or process steps, include ready-to-use content in the proposal fields. Keep answers concise and operational.",
+    "Return ONLY one JSON object. No prose outside the JSON, no markdown fences.",
+    "JSON shape: {\"answer\":\"...\",\"decision\":\"found|clarify|new_card\",\"matchedRefs\":[\"KH-....\"],\"questions\":[\"...\"],\"proposal\":{\"title\":\"...\",\"keywords\":[\"...\"],\"summary\":\"...\",\"format\":\"text|table|flow\",\"pathHint\":\"...\",\"text\":\"...\",\"table\":{\"title\":\"...\",\"columns\":[\"...\"],\"rows\":[[\"...\"]]},\"flow\":{\"title\":\"...\",\"nodes\":[{\"id\":\"n1\",\"type\":\"step|decision\",\"title\":\"...\",\"detail\":\"...\"}],\"edges\":[{\"id\":\"e1\",\"sourceNodeId\":\"n1\",\"targetNodeId\":\"n2\",\"label\":\"\"}]}}}",
+    "Use null for proposal fields that do not apply. If there is no table, set table to null. If there is no flow, set flow to null.",
+    "If proposal.format is table, proposal.table MUST be an object with columns and at least two rows. If proposal.format is flow, proposal.flow MUST be an object with nodes and edges, or proposal.steps MUST be an array of step objects.",
+    "Approved cards (JSON): " + JSON.stringify(catalogue).slice(0, 14000),
+    "Card search results for this message (JSON): " + JSON.stringify(ranked),
+    "User message: " + String(query || "").slice(0, 4000),
+  ].join("\n");
+}
+
+function aiParseJsonLoose(text) {
+  let value = String(text || "").trim();
+  value = value.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  const first = value.indexOf("{");
+  const last = value.lastIndexOf("}");
+  if (first >= 0 && last > first) value = value.slice(first, last + 1);
+  // Small local models sometimes emit raw newlines/tabs inside JSON strings.
+  // Replace control characters with spaces before parsing so the reply still works.
+  value = value.replace(/[\u0000-\u001F]+/g, " ");
+  try { return JSON.parse(value); } catch (e) { return null; }
+}
+
+function aiMessageHtml(message, index) {
+  const meta = message.meta || {};
+  const isError = !!meta.error;
+  const refs = (Array.isArray(meta.matchedRefs) && meta.matchedRefs.length)
+    ? meta.matchedRefs
+    : (Array.isArray(meta.matches) ? meta.matches.slice(0, 2).map((m) => m.ref).filter(Boolean) : []);
+  const proposal = meta.proposal || null;
+  let actions = "";
+  refs.slice(0, 3).forEach((ref) => {
+    actions += `<button class="button" type="button" data-ai-open="${escapeHtml(ref)}">Open ${escapeHtml(ref)}</button>`;
+  });
+  if (meta.decision === "new_card" || !refs.length) {
+    actions += `<button class="button button-primary" type="button" data-ai-apply="draft" data-ai-index="${index}">Create new card draft</button>`;
+  }
+  if (proposal) {
+    if (proposal.summary || proposal.text) actions += `<button class="button" type="button" data-ai-apply="text" data-ai-index="${index}">Use text</button>`;
+    if (proposal.table || proposal.rows) actions += `<button class="button" type="button" data-ai-apply="table" data-ai-index="${index}">Use table</button>`;
+    if (proposal.flow || proposal.steps || proposal.process) actions += `<button class="button" type="button" data-ai-apply="flow" data-ai-index="${index}">Use steps</button>`;
+  }
+  const questions = Array.isArray(meta.questions) ? meta.questions.filter(Boolean).slice(0, 3) : [];
+  const pathHint = proposal && (proposal.pathHint || proposal.suggestedPathHint);
+  return `
+    <div class="ai-message ${escapeHtml(message.role)}${isError ? " error" : ""}">
+      <span class="ai-message-label">${message.role === "user" ? "You" : (isError ? "Local AI · error" : "Local AI · Ollama")}</span>
+      <div class="ai-message-text">${aiFormatText(message.content)}</div>
+      ${questions.length ? `<div class="ai-message-meta"><strong>Confirm:</strong> ${questions.map((q) => aiFormatText(q)).join(" · ")}</div>` : ""}
+      ${pathHint ? `<div class="ai-message-meta"><strong>Suggested location:</strong> ${escapeHtml(pathHint)}</div>` : ""}
+      ${actions ? `<div class="ai-message-actions">${actions}</div>` : ""}
+    </div>`;
+}
+
+function aiRenderChat() {
+  const host = $("#aiChatLog");
+  if (!host) return;
+  host.innerHTML = ollamaState.messages.map(aiMessageHtml).join("") +
+    (ollamaState.busy ? `<div class="ai-message assistant"><span class="ai-message-label">Local AI · Ollama</span><span class="ai-typing" aria-label="AI is thinking"><span></span><span></span><span></span></span></div>` : "");
+  host.scrollTop = host.scrollHeight;
+}
+
+function aiPreviousUserText(index) {
+  for (let i = index - 1; i >= 0; i--) {
+    if (ollamaState.messages[i] && ollamaState.messages[i].role === "user") return String(ollamaState.messages[i].content || "");
+  }
+  return "";
+}
+
+async function aiSendMessage(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text || ollamaState.busy) return;
+  const matches = aiGetMatches(text, 6);
+  ollamaState.messages.push({
+    id: "ai-" + Date.now().toString(36) + "-u",
+    role: "user",
+    content: text,
+    meta: { at: new Date().toISOString(), matches: matches.map((r) => ({ ref: r.card.ref, title: r.card.title, score: r.score })) },
+  });
+  ollamaState.busy = true;
+  aiRenderChat();
+  aiRenderContext(text);
+  const input = $("#aiChatInput");
+  if (input) input.value = "";
+
+  try {
+    const apiMessages = [
+      { role: "system", content: aiBuildSystemPrompt(text, matches) },
+      ...ollamaState.messages.filter((m) => m.role !== "system").slice(-12).map((m) => ({ role: m.role, content: String(m.content || "").slice(0, 10000) })),
+    ];
+    const response = await fetch("/api/ollama/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: aiCurrentModel(), messages: apiMessages, temperature: 0.2 }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || ("Local AI request failed (HTTP " + response.status + ")"));
+    const raw = String((data.message && data.message.content) || "").trim();
+    const parsed = aiParseJsonLoose(raw);
+    const fallback = {
+      answer: raw || "I could not read a response from the local model.",
+      decision: matches.length ? "found" : "new_card",
+      matchedRefs: matches.slice(0, 1).map((r) => r.card.ref),
+      questions: [],
+      proposal: null,
+    };
+    const plan = parsed && typeof parsed === "object" ? parsed : fallback;
+    if (plan.proposal && typeof plan.proposal === "object") {
+      const format = String(plan.proposal.format || "").toLowerCase();
+      const sourceText = String(plan.proposal.text || plan.proposal.summary || plan.answer || "");
+      if (format.includes("table") && !plan.proposal.table && !plan.proposal.rows) {
+        const generated = wfGenerateDraftTableFromText(sourceText);
+        if (generated && generated.rows && generated.rows.length) plan.proposal.table = generated;
+      }
+      if ((format.includes("flow") || format.includes("step")) && !plan.proposal.flow && !plan.proposal.steps && !plan.proposal.process) {
+        const generated = wfGenerateDraftFlowFromText(sourceText);
+        if (generated && generated.nodes && generated.nodes.length) plan.proposal.steps = generated.nodes;
+      }
+    }
+    ollamaState.messages.push({
+      id: "ai-" + Date.now().toString(36) + "-a",
+      role: "assistant",
+      content: String(plan.answer || plan.answerText || fallback.answer).slice(0, 12000),
+      meta: {
+        decision: String(plan.decision || fallback.decision),
+        matchedRefs: Array.isArray(plan.matchedRefs) ? plan.matchedRefs.slice(0, 5) : fallback.matchedRefs,
+        questions: Array.isArray(plan.questions) ? plan.questions.slice(0, 3) : [],
+        proposal: (plan.proposal && typeof plan.proposal === "object") ? plan.proposal : null,
+        matches: matches.map((r) => ({ ref: r.card.ref, title: r.card.title, score: r.score })),
+        sourceQuery: text,
+        model: data.model || aiCurrentModel(),
+      },
+    });
+  } catch (error) {
+    ollamaState.messages.push({
+      id: "ai-" + Date.now().toString(36) + "-e",
+      role: "assistant",
+      content: "Local AI could not answer: " + (error && error.message ? error.message : String(error)) + " Start Ollama with 'ollama serve', pull a model, then press Refresh.",
+      meta: { error: true, decision: "error", matchedRefs: [], questions: [], proposal: null, sourceQuery: text },
+    });
+    showToast("Local AI unavailable. Check Ollama status above.");
+  } finally {
+    ollamaState.busy = false;
+    aiRenderChat();
+    aiSaveChatHistory();
+  }
+}
+
+function aiResolveHierarchyPath(label) {
+  const parts = String(label || "").split(/\s*\/\s*/).map((p) => KnowledgeSearch.normalize(p)).filter((p) => p && p !== "knowledge hub");
+  let node = hierarchy;
+  const resolved = [];
+  let matched = 0;
+  for (const part of parts) {
+    const child = (node.children || []).find((c) => KnowledgeSearch.normalize(c.name) === part);
+    if (!child) break;
+    node = child;
+    resolved.push({ id: child.id, name: child.name });
+    matched += 1;
+  }
+  resolved.unresolvedParts = parts.slice(matched);
+  return resolved;
+}
+
+function aiNormalizeTable(table) {
+  if (!table || typeof table !== "object") return null;
+  let columns = Array.isArray(table.columns) ? table.columns.map((c) => String(c || "").trim()).filter(Boolean) : [];
+  let rows = Array.isArray(table.rows) ? table.rows : (Array.isArray(table.data) ? table.data : []);
+  if (!rows.length && typeof table.text === "string") rows = table.text.split(/\n+/).map((line) => [line.trim()]);
+  if (!columns.length && rows.length) columns = (Array.isArray(rows[0]) ? rows[0] : Object.keys(rows[0] || {})).map((_, i) => "Column " + (i + 1));
+  if (!columns.length) columns = ["Item", "Details"];
+  rows = rows.filter((row) => !(Array.isArray(row) && row.every((cell) => /^:?-{2,}:?$/.test(String(cell || "").trim()))));
+  columns = columns.slice(0, 12).map((c, i) => c || ("Column " + (i + 1)));
+  rows = rows.slice(0, 30).map((row) => {
+    if (Array.isArray(row)) return columns.map((_, i) => String(row[i] == null ? "" : row[i]));
+    if (row && typeof row === "object") return columns.map((_, i) => String((Object.values(row)[i]) == null ? "" : Object.values(row)[i]));
+    return columns.map((_, i) => i === 0 ? String(row || "") : "");
+  });
+  return { id: workflowUuid(), title: String(table.title || "Proposed table").slice(0, 140), columns, rows };
+}
+
+function aiNormalizeFlow(flow) {
+  if (Array.isArray(flow)) flow = { steps: flow };
+  if (!flow || typeof flow !== "object") return null;
+  let rawNodes = Array.isArray(flow.nodes) ? flow.nodes : [];
+  if (!rawNodes.length && Array.isArray(flow.steps)) rawNodes = flow.steps.map((s) => (typeof s === "string" ? { title: s } : s));
+  if (!rawNodes.length && Array.isArray(flow.path)) rawNodes = flow.path;
+  if (!rawNodes.length && typeof flow.text === "string") rawNodes = flow.text.split(/\n+/).map((line) => ({ title: line.trim() })).filter((n) => n.title);
+  rawNodes = rawNodes.slice(0, 20).filter((n) => n && typeof n === "object");
+  if (!rawNodes.length) return null;
+  const usedIds = new Set();
+  const nodes = rawNodes.map((n, i) => {
+    let id = String(n.id || n.nodeId || ("n" + (i + 1))).replace(/[^a-zA-Z0-9_-]/g, "");
+    if (!id || usedIds.has(id)) id = "n" + (i + 1) + "-" + Date.now().toString(36).slice(-3);
+    usedIds.add(id);
+    const primary = n.title || n.label || n.name || n.text || n.description || n.step || ("Step " + (i + 1));
+    const title = String(primary).slice(0, 140);
+    const isDecision = n.type === "decision" || n.decision === true || /\?\s*$/.test(title);
+    const detail = primary === n.description ? (n.detail || "") : (n.detail || n.description || n.instructions || "");
+    return { id, type: isDecision ? "decision" : "step", title: title.replace(/\?\s*$/, ""), detail: String(detail).slice(0, 600) };
+  });
+  let edges = [];
+  if (Array.isArray(flow.edges)) {
+    edges = flow.edges.map((e, i) => ({
+      id: String(e.id || ("e" + (i + 1))),
+      sourceNodeId: String(e.sourceNodeId || e.from || e.source || ""),
+      targetNodeId: String(e.targetNodeId || e.to || e.target || ""),
+      label: String(e.label || "").slice(0, 60),
+    })).filter((e) => usedIds.has(e.sourceNodeId) && usedIds.has(e.targetNodeId));
+  }
+  if (!edges.length) {
+    edges = nodes.slice(0, -1).map((n, i) => ({ id: "e" + (i + 1), sourceNodeId: n.id, targetNodeId: nodes[i + 1].id, label: "" }));
+  }
+  return { id: workflowUuid(), title: String(flow.title || "Proposed process flow").slice(0, 140), nodes, edges };
+}
+
+function aiApplyProposalToPc(pc, proposal, sourceQuery, part) {
+  if (!pc || !proposal) return { text: false, table: false, flow: false };
+  const wantsMeta = !part || part === "draft" || part === "meta" || part === "text" || part === "table" || part === "flow";
+  const result = { text: false, table: false, flow: false };
+
+  if (wantsMeta) {
+    const title = String(proposal.title || "").trim();
+    if (title && !String(pc.title || "").trim()) pc.title = title.slice(0, 160);
+    const keywords = Array.isArray(proposal.keywords) ? proposal.keywords : [];
+    pc.matchingTerms = Array.isArray(pc.matchingTerms) ? pc.matchingTerms.slice() : [];
+    pc.keywordProvenance = pc.keywordProvenance || {};
+    pc.proposedCardKeywords = Array.isArray(pc.proposedCardKeywords) ? pc.proposedCardKeywords.slice() : [];
+    keywords.slice(0, 14).forEach((kw) => {
+      const term = String(kw || "").trim();
+      if (!term) return;
+      if (!pc.matchingTerms.includes(term)) pc.matchingTerms.push(term);
+      if (!pc.proposedCardKeywords.includes(term)) pc.proposedCardKeywords.push(term);
+      if (!pc.keywordProvenance[term]) pc.keywordProvenance[term] = "MANUAL";
+    });
+    if (!pc.matchingTerms.length && sourceQuery) {
+      KnowledgeSearch.tokens(sourceQuery).slice(0, 10).forEach((term) => {
+        pc.matchingTerms.push(term);
+        pc.keywordProvenance[term] = "MANUAL";
+      });
+    }
+    const pathHint = String(proposal.pathHint || proposal.suggestedPathHint || "").trim();
+    if (pathHint) {
+      const resolved = aiResolveHierarchyPath(pathHint);
+      const unresolved = resolved.unresolvedParts || [];
+      if (resolved.length) pc.hierarchyPath = resolved.filter((n) => n && n.id);
+      pc.hierarchyPathLabel = unresolved.length ? pathHint : resolved.map((n) => n.name).join(" / ");
+      if (unresolved.length || !resolved.length) {
+        const note = "AI suggested location: " + pathHint + ". This exact location does not exist yet; confirm whether a new location is needed.";
+        pc.noteToManager = pc.noteToManager ? (pc.noteToManager + "\n" + note) : note;
+      }
+    }
+    pc.setupStatus = pc.title && (pc.hierarchyPath || []).length ? "ready" : (pc.title ? "needs-hierarchy" : "needs-title");
+  }
+
+  if (!part || part === "text" || part === "draft") {
+    const content = String(proposal.summary || proposal.text || "").trim();
+    if (content) {
+      pc.textSections = [{ id: workflowUuid(), heading: "Summary", content: content.slice(0, 12000), order: 0, primary: true }];
+      result.text = true;
+    }
+  }
+  if (!part || part === "table" || part === "draft") {
+    const table = aiNormalizeTable(proposal.table || (Array.isArray(proposal.rows) ? { rows: proposal.rows, columns: proposal.columns } : null));
+    if (table) {
+      pc.tables = [table];
+      pc.table = table;
+      result.table = true;
+    }
+  }
+  if (!part || part === "flow" || part === "draft") {
+    const flow = aiNormalizeFlow(proposal.flow || proposal.steps || proposal.process || null);
+    if (flow) {
+      pc.flows = [flow];
+      pc.flow = flow;
+      result.flow = true;
+    }
+  }
+  return result;
+}
+
+function aiStartAiDraft(proposal, sourceQuery, part) {
+  setWorkspaceAgent();
+  openAgentWorkflow("new", null);
+  const batch = wfBatch();
+  if (!batch) return;
+  let pc = wfCurrentCard();
+  if (!pc) {
+    pc = createEmptyProposedCard();
+    batch.proposedCards.push(pc);
+    wfSelectCardIndex(0);
+  }
+  if (!proposal || typeof proposal !== "object") proposal = { title: aiTitleFromQuery(sourceQuery), keywords: KnowledgeSearch.tokens(sourceQuery || "").slice(0, 10) };
+  const applied = aiApplyProposalToPc(pc, proposal, sourceQuery, part || null);
+  wfMarkUnsaved(batch);
+  wfState.step = (applied.text || applied.table || applied.flow) ? "build" : "setup";
+  renderAgentWorkflow();
+  showToast("AI draft prepared. Review the details before submitting for Manager approval.");
+}
+
+function aiTitleFromQuery(query) {
+  const clean = String(query || "").replace(/^(please\s+)?(find|create|make|draft|show|i need)\s+/i, "").replace(/[?.!]+$/, "").trim();
+  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1).slice(0, 120) : "New knowledge card";
+}
+
+function aiApplyAiPart(index, part) {
+  const message = ollamaState.messages[Number(index)];
+  const proposal = (message && message.meta && message.meta.proposal) || null;
+  const sourceQuery = (message && message.meta && message.meta.sourceQuery) || aiPreviousUserText(Number(index));
+  const createVisible = $("#createState") && !$("#createState").hidden && wfState && wfState.mode === "create" && wfState.draft && wfState.draft.type === "NEW_CARD";
+  if (createVisible) {
+    const pc = wfCurrentCard() || (() => { const created = createEmptyProposedCard(); wfBatch().proposedCards.push(created); wfSelectCardIndex(0); return created; })();
+    const applied = aiApplyProposalToPc(pc, proposal || { title: aiTitleFromQuery(sourceQuery) }, sourceQuery, part);
+    wfMarkUnsaved();
+    wfState.step = "build";
+    renderAgentWorkflow();
+    showToast("Applied AI " + (part === "flow" ? "steps" : part) + " to the open draft.");
+    return;
+  }
+  aiStartAiDraft(proposal, sourceQuery, part);
+}
+
+function aiOpenCardByRef(ref, origin) {
+  const card = cards.find((c) => String(c.ref || "").toUpperCase() === String(ref || "").toUpperCase());
+  if (!card) { showToast("Card " + ref + " is not in this local prototype."); return; }
+  setWorkspaceAgent();
+  activateView("home");
+  if (typeof closeExpandedOrbit === "function") closeExpandedOrbit();
+  cardOrigin = origin || "ai";
+  renderKnowledgeCard(card, null);
+  $("#orbitState").hidden = true;
+  $("#orbitCardList").hidden = true;
+  $("#resultsState").hidden = true;
+  $("#cardState").hidden = false;
+  $("#orbitControlBar").hidden = false;
+  $("#orbitPager").hidden = true;
+  updateCardBackControls();
+}
+
+function aiHandleChatAction(event) {
+  const open = event.target.closest("[data-ai-open]");
+  if (open) { aiOpenCardByRef(open.dataset.aiOpen, "ai"); return; }
+  const apply = event.target.closest("[data-ai-apply]");
+  if (!apply) return;
+  const index = Number(apply.dataset.aiIndex || "0");
+  const message = ollamaState.messages[index];
+  if (!message) return;
+  if (apply.dataset.aiApply === "draft") {
+    const proposal = (message.meta && message.meta.proposal) || null;
+    aiStartAiDraft(proposal, (message.meta && message.meta.sourceQuery) || aiPreviousUserText(index), null);
+  } else {
+    aiApplyAiPart(index, apply.dataset.aiApply);
+  }
+}
+
+function openAiAssistantView() {
+  setWorkspaceAgent();
+  if (!ollamaState.messages.length) aiLoadChatHistory();
+  aiRenderChat();
+  aiRenderContext("");
+  if (!ollamaState.statusChecked) aiRefreshStatus();
+  const input = $("#aiChatInput");
+  if (input) setTimeout(() => input.focus(), 0);
+}
+
+function aiSetVoiceStatus(text) {
+  const el = $("#aiVoiceStatus");
+  if (!el) return;
+  el.hidden = false;
+  el.textContent = text;
+}
+
+function startAiVoiceInput() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const button = $("#aiMicBtn");
+  if (!SR) {
+    aiSetVoiceStatus("Speech input is not supported in this browser. Use Chrome/Edge or type your request.");
+    return;
+  }
+  if (ollamaState.listening && ollamaState.recognition) {
+    try { ollamaState.recognition.stop(); } catch (e) {}
+    return;
+  }
+  const rec = new SR();
+  ollamaState.recognition = rec;
+  rec.lang = "en-US";
+  rec.interimResults = true;
+  rec.continuous = false;
+  let finalText = "";
+  ollamaState.listening = true;
+  if (button) button.textContent = "⏺ Listening";
+  aiSetVoiceStatus("Listening… speak your request. Press the mic again to stop.");
+  rec.onresult = (event) => {
+    let interim = "";
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const transcript = event.results[i][0].transcript;
+      if (event.results[i].isFinal) finalText += transcript + " ";
+      else interim += transcript;
+    }
+    const input = $("#aiChatInput");
+    if (input) input.value = (finalText + interim).trim();
+  };
+  rec.onerror = (event) => {
+    ollamaState.listening = false;
+    if (button) button.textContent = "🎤 Speak";
+    aiSetVoiceStatus("Microphone error: " + (event.error || "unknown") + ". Check browser permission or type instead.");
+  };
+  rec.onend = () => {
+    const wasListening = ollamaState.listening;
+    ollamaState.listening = false;
+    if (button) button.textContent = "🎤 Speak";
+    const input = $("#aiChatInput");
+    const value = input ? input.value.trim() : "";
+    if (value && wasListening) {
+      aiSetVoiceStatus("Voice captured. Asking local AI…");
+      aiSendMessage(value);
+    } else if (wasListening) {
+      aiSetVoiceStatus("No speech detected. Try again or type your request.");
+    }
+  };
+  try { rec.start(); } catch (e) {
+    ollamaState.listening = false;
+    if (button) button.textContent = "🎤 Speak";
+    aiSetVoiceStatus("Could not start the microphone. Allow mic access and try again.");
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  aiLoadChatHistory();
+  const assistantButton = $("#aiAssistantBtn");
+  if (assistantButton) assistantButton.addEventListener("click", () => activateView("ai"));
+  const refresh = $("#aiRefreshBtn");
+  if (refresh) refresh.addEventListener("click", aiRefreshStatus);
+  const modelSelect = $("#aiModelSelect");
+  if (modelSelect) modelSelect.addEventListener("change", () => {
+    ollamaState.model = modelSelect.value;
+    aiSafeSet(OLLAMA_MODEL_KEY, modelSelect.value);
+  });
+  const form = $("#aiChatForm");
+  if (form) form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const input = $("#aiChatInput");
+    if (!input) return;
+    aiSendMessage(input.value);
+  });
+  const clear = $("#aiClearBtn");
+  if (clear) clear.addEventListener("click", () => {
+    ollamaState.messages = [aiWelcomeMessage()];
+    aiSaveChatHistory();
+    aiRenderChat();
+    showToast("Local AI chat cleared.");
+  });
+  const mic = $("#aiMicBtn");
+  if (mic) mic.addEventListener("click", startAiVoiceInput);
+  const log = $("#aiChatLog");
+  if (log) log.addEventListener("click", aiHandleChatAction);
+  $$("[data-ai-prompt]").forEach((button) => button.addEventListener("click", () => {
+    const input = $("#aiChatInput");
+    if (input) { input.value = button.dataset.aiPrompt || ""; input.focus(); }
+  }));
 });

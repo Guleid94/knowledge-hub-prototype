@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Simple local/Render server for Knowledge Hub prototype.
-Serves static files and provides a tiny JSON API for the email queue.
+Serves static files, the prototype JSON API, and a local-only Ollama proxy.
 """
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import os
 from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import urllib.error
+import urllib.request
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent
@@ -17,6 +19,10 @@ QUEUE_FILE = ROOT / "email-queue.json"
 SETTINGS_FILE = ROOT / "ai-settings.json"
 MAX_ITEMS = 500
 DATABASE_URL = os.environ.get("DATABASE_URL")
+# Local AI stays on this machine. Change OLLAMA_HOST only if Ollama runs elsewhere
+# on your own network; nothing is sent to a third-party service by this proxy.
+OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b-instruct")
 
 
 def _now():
@@ -123,6 +129,47 @@ def _write_json(path: Path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _ollama_error(err):
+    """Turn urllib errors into a short, useful local message."""
+    if isinstance(err, urllib.error.HTTPError):
+        try:
+            body = err.read().decode("utf-8", "replace").strip()
+        except Exception:
+            body = ""
+        return f"Ollama returned HTTP {err.code}: {body[:240]}" if body else f"Ollama returned HTTP {err.code}"
+    if isinstance(err, urllib.error.URLError):
+        reason = getattr(err, "reason", err)
+        return f"Cannot reach Ollama at {OLLAMA_HOST}: {reason}. Start it with 'ollama serve'."
+    return f"Ollama error: {err}"
+
+
+def _ollama_request(path, payload=None, timeout=180):
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(OLLAMA_HOST + path, data=data, headers=headers, method="POST" if data is not None else "GET")
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8", "replace"))
+
+
+def _ollama_models():
+    result = _ollama_request("/api/tags", timeout=4)
+    models = []
+    for item in (result.get("models") or []) if isinstance(result, dict) else []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("model") or "").strip()
+        if name:
+            models.append({
+                "name": name,
+                "size": item.get("size", 0),
+                "family": ((item.get("details") or {}).get("family") if isinstance(item.get("details"), dict) else ""),
+            })
+    return models
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -171,8 +218,31 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 settings = _read_json(SETTINGS_FILE, {"provider": "deterministic", "hfModel": "", "hfToken": ""})
             return self._send_json(200, {"ok": True, "settings": settings})
+        if parsed.path in ("/api/ollama/status", "/api/ollama/models"):
+            try:
+                models = _ollama_models()
+                running = True
+                error = ""
+            except Exception as e:
+                models = []
+                running = False
+                error = _ollama_error(e)
+            if parsed.path == "/api/ollama/models":
+                return self._send_json(200, {"ok": True, "running": running, "models": models, "error": error})
+            return self._send_json(200, {
+                "ok": True,
+                "running": running,
+                "host": OLLAMA_HOST,
+                "defaultModel": OLLAMA_MODEL,
+                "models": [m["name"] for m in models],
+                "error": error,
+            })
         if parsed.path == "/api/health":
-            return self._send_json(200, {"ok": True, "time": _now(), "db": bool(DATABASE_URL)})
+            try:
+                ollama_running = bool(_ollama_models())
+            except Exception:
+                ollama_running = False
+            return self._send_json(200, {"ok": True, "time": _now(), "db": bool(DATABASE_URL), "ollama": ollama_running})
         return super().do_GET()
 
     def do_POST(self):
@@ -261,6 +331,41 @@ class Handler(SimpleHTTPRequestHandler):
             else:
                 _write_json(SETTINGS_FILE, allowed)
             return self._send_json(200, {"ok": True, "settings": allowed})
+
+        if parsed.path == "/api/ollama/chat":
+            model = str(payload.get("model") or OLLAMA_MODEL).strip()[:120]
+            raw_messages = payload.get("messages")
+            if not isinstance(raw_messages, list) or not raw_messages:
+                return self._send_json(400, {"ok": False, "error": "messages must be a non-empty list"})
+            messages = []
+            for item in raw_messages[:24]:
+                if not isinstance(item, dict):
+                    continue
+                role = str(item.get("role") or "").strip()
+                content = str(item.get("content") or "")
+                if role in ("system", "user", "assistant") and content.strip():
+                    messages.append({"role": role, "content": content[:16000]})
+            if not messages:
+                return self._send_json(400, {"ok": False, "error": "no usable messages supplied"})
+            try:
+                temperature = float(payload.get("temperature", 0.2))
+            except (TypeError, ValueError):
+                temperature = 0.2
+            temperature = max(0.0, min(1.0, temperature))
+            body = {"model": model, "messages": messages, "stream": False, "options": {"temperature": temperature}}
+            try:
+                result = _ollama_request("/api/chat", body, timeout=180)
+            except Exception as e:
+                return self._send_json(502, {"ok": False, "error": _ollama_error(e)})
+            if not isinstance(result, dict) or result.get("error"):
+                return self._send_json(502, {"ok": False, "error": str((result or {}).get("error") or "Unexpected Ollama response")})
+            message = result.get("message") if isinstance(result.get("message"), dict) else {}
+            return self._send_json(200, {
+                "ok": True,
+                "model": result.get("model") or model,
+                "message": {"role": message.get("role") or "assistant", "content": message.get("content") or ""},
+                "done": bool(result.get("done")),
+            })
 
         return self._send_json(404, {"ok": False, "error": "Not found"})
 
